@@ -30,5 +30,3 @@ export const QUICK_BENCHMARK_IDS = [
   'euler-path',
   'blockchain',
 ];
-
-export const OPEN_BENCHMARK_CASES = BENCHMARK_CASES.filter((c) => c.open);

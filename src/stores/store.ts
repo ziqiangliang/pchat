@@ -144,7 +144,7 @@ const initialGraphState = {
   isStreaming: false,
   isPaused: false,
   isAutoPlaying: false,
-  playbackSpeed: 1,
+  playbackSpeed: 1.3,
   playMode: null as PlayMode,
   playedStepCount: 0,
   pendingSteps: [] as Step[]
@@ -166,7 +166,7 @@ const initialUIState = {
     currentText: '',
     availableVoices: [],
     selectedVoice: null,
-    rate: 1,
+    rate: 1.3,
     pitch: 1,
     volume: 1,
     isSupported: false
@@ -246,7 +246,7 @@ export const useStore = create<AppState>((set, get) => ({
     isStreaming: false,
     isPaused: false,
     isAutoPlaying: false,
-    playbackSpeed: 1,
+    playbackSpeed: 1.3,
     pendingSteps: [],
     playedStepCount: 0,
     playMode: null

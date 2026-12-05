@@ -39,7 +39,7 @@ class TTSService {
     currentText: '',
     availableVoices: [],
     selectedVoice: null,
-    rate: 1,
+    rate: 1.3,
     pitch: 1,
     volume: 1,
     isSupported: false

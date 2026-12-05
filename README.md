@@ -14,7 +14,7 @@ A **graphical ChatGPT** that explains concepts while drawing dynamic visualizati
 - **Universal Domain Support** - Ask questions from any field (math, physics, history, programming, etc.)
 - **Visual Explanations** - AI draws diagrams, charts, flowcharts, and geometric shapes while explaining
 - **Dynamic Animations** - Smooth fade, move, scale, and draw animations for visual feedback
-- **Smart Layout Engine** - Multiple layout algorithms (geometric, flow, network, data visualization)
+- **Model-Driven Layout** - The LLM decides where every node goes; a local corrector only fixes what text metrics force it to (box sizing, overlap, edge-label placement)
 - **Annotation System** - Automatic labeling and annotation of nodes, edges, and angles
 - **Multi-turn Conversations** - Continue asking follow-up questions with canvas state preservation
 - **Playback Controls** - Step-by-step playback with play, pause, forward, and backward controls
@@ -69,33 +69,38 @@ npm run preview
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              Blackboard State Manager                    │
-│         (Area-based canvas state tracking)              │
+│                      Zustand Store                      │
+│              (messages, DSL, step cursor)               │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              Instruction Transformer                     │
-│           (Prompt engineering for LLM)                  │
+│                     Prompt Builder                      │
+│                 (buildDSLSystemPrompt)                  │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                   OpenAI API (GPT-4o)                    │
+│                OpenAI-compatible LLM API                │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                    DSL Parser                           │
+│                  Streaming JSON Parser                  │
+│              (incremental step extraction)              │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              Layout Solver Engine                        │
-│    (Geometry / Flow / Network / Data layouts)           │
+│                   DSL Post-processor                    │
+│              (normalize / dedupe / repair)              │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                  Render Engine                          │
-│              (SVG-based canvas rendering)               │
-└─────────────────────────────────────────────────────────┘
-```
+│                    Layout Corrector                     │
+│          (text metrics, overlap, edge labels)           │
+└─────────────────────┬───────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────┐
+│                      Render Engine                      │
+│             (SVG canvas, step player, TTS)              │
+└─────────────────────┬───────────────────────────────────┘
 
 ## 📁 Project Structure
 
@@ -103,7 +108,7 @@ npm run preview
 src/
 ├── components/           # React components
 ├── config/               # App + prompt / promptTune config
-├── engines/              # Layout, render, step player
+├── engines/              # Layout correction, step player
 ├── evaluator/            # DSL scoring, batch pipeline, prompt tune
 ├── hooks/
 ├── i18n/
@@ -120,6 +125,7 @@ evaluator/
 scripts/
 ├── eval-dsl.ts           # Score one DSL file
 ├── eval-batch.ts         # Batch benchmark
+├── eval-svg-ab.ts        # A/B: DSL pipeline vs direct SVG output
 └── eval-tune.ts          # Prompt auto-tune loop
 ```
 
@@ -133,14 +139,29 @@ scripts/
 | Vite | 5.x | Build Tool |
 | i18next | 26.x | Internationalization |
 
-## 🔧 Layout Engine
+## 🔧 Layout
 
-The `LayoutSolver` supports multiple layout types:
+Layout is one responsibility of the model and one of the codebase:
 
-- **Geometry Layout** - Squares, triangles, circles, polygons, rectangles
-- **Flow Layout** - Hierarchical flowcharts with level-based spacing
-- **Network Layout** - Radial network diagrams with root node offset
-- **Data Layout** - Bar charts for data visualization
+1. **The model owns placement.** It emits `x`/`y` for every node and is asked to
+   estimate label width itself (Chinese ≈ 1.0× font size, Latin ≈ 0.6×, box
+   width ≥ text + 24px). There are no fixed layout templates — geometry,
+   flowcharts, networks and bar charts all come from the same `x`/`y`.
+2. **`LayoutOptimizer` only corrects.** It never invents a layout. It runs after
+   the model output and does four things:
+   - expands a box when the declared `size` cannot fit the label text
+     (`getNodeBox`, the single source of truth shared with the renderer and the
+     evaluator);
+   - separates overlapping boxes with 6px of clearance, but deliberately leaves
+     alone nodes that never appear in the same step, so "same position, swap via
+     `remove`" animations do not jump;
+   - opens a lane between two nodes when the connecting edge carries a label;
+   - clamps everything into the 800×500 canvas.
+
+Edge labels are placed by `placeEdgeLabel`: it samples positions along the edge
+(0.5 / 0.38 / 0.62 / 0.26 / 0.74), takes the one with the least overlap, and
+escapes along the edge normal when none is clean. Renderer and evaluator call
+the same function, so a score always matches what is actually drawn.
 
 ## 🧪 DSL Evaluator
 
@@ -148,10 +169,14 @@ Offline tooling to score LLM-generated visualization DSL (parse / schema / seman
 
 ### Layout checks
 
-Beyond node placement, the evaluator also detects:
+Scoring first runs the same `LayoutOptimizer` and `placeEdgeLabel` pass as the
+renderer, so layout fixes made in code are reflected in the score. It then
+reports:
 
 - **Node label overlap** (`LABEL_OVERLAP`)
-- **Edge label overlap** (`EDGE_LABEL_OVERLAP`) — edge labels are drawn at the midpoint in `GraphCanvas`
+- **Nodes too close** (`NODE_TOO_CLOSE`) — measured as the gap between node
+  boxes rather than an absolute center distance
+- **Edge label overlap** (`EDGE_LABEL_OVERLAP`)
 - **Edge ↔ node label overlap** (`EDGE_NODE_LABEL_OVERLAP`)
 
 ### Commands
@@ -190,14 +215,6 @@ npm run eval:tune -- --quick
 Each batch/tune run creates a directory like `evaluator/results/batch-<promptHash>-<timestamp>/` with `report.json` and `raw/*.txt` + `raw/*.processed.json`.
 
 ## 📖 Key Concepts
-
-### Blackboard State
-
-The canvas is divided into 8 logical areas to help the AI distribute elements intelligently:
-
-- Top-left, Top-right
-- Middle-left, Middle-center, Middle-right
-- Bottom-left, Bottom-center, Bottom-right
 
 ### DSL (Domain Specific Language)
 
