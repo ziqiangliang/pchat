@@ -69,33 +69,38 @@ npm run preview
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              Blackboard State Manager                   │
-│         (Area-based canvas state tracking)              │
+│                      Zustand Store                      │
+│              (messages, DSL, step cursor)               │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              Instruction Transformer                    │
-│           (Prompt engineering for LLM)                  │
+│                     Prompt Builder                      │
+│                 (buildDSLSystemPrompt)                  │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│              OpenAI-compatible LLM API                  │
+│                OpenAI-compatible LLM API                │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                    DSL Parser                           │
+│                  Streaming JSON Parser                  │
+│              (incremental step extraction)              │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                 Layout Corrector                        │
-│   (text metrics, overlap separation, label placement)   │
+│                   DSL Post-processor                    │
+│              (normalize / dedupe / repair)              │
 └─────────────────────┬───────────────────────────────────┘
                       │
 ┌─────────────────────▼───────────────────────────────────┐
-│                  Render Engine                          │
-│              (SVG-based canvas rendering)               │
-└─────────────────────────────────────────────────────────┘
-```
+│                    Layout Corrector                     │
+│          (text metrics, overlap, edge labels)           │
+└─────────────────────┬───────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────┐
+│                      Render Engine                      │
+│             (SVG canvas, step player, TTS)              │
+└─────────────────────┬───────────────────────────────────┘
 
 ## 📁 Project Structure
 
@@ -103,7 +108,7 @@ npm run preview
 src/
 ├── components/           # React components
 ├── config/               # App + prompt / promptTune config
-├── engines/              # Layout, render, step player
+├── engines/              # Layout correction, step player
 ├── evaluator/            # DSL scoring, batch pipeline, prompt tune
 ├── hooks/
 ├── i18n/
@@ -210,14 +215,6 @@ npm run eval:tune -- --quick
 Each batch/tune run creates a directory like `evaluator/results/batch-<promptHash>-<timestamp>/` with `report.json` and `raw/*.txt` + `raw/*.processed.json`.
 
 ## 📖 Key Concepts
-
-### Blackboard State
-
-The canvas is divided into 8 logical areas to help the AI distribute elements intelligently:
-
-- Top-left, Top-right
-- Middle-left, Middle-center, Middle-right
-- Bottom-left, Bottom-center, Bottom-right
 
 ### DSL (Domain Specific Language)
 

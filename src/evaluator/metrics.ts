@@ -1,5 +1,4 @@
 import { DSL } from '../types';
-import type { DSLEvalResult } from './types';
 
 export interface StepDistribution {
   min: number;
@@ -143,8 +142,4 @@ export function formatAggregateMetrics(metrics: AggregateMetrics): string {
     `Step histogram: ${JSON.stringify(metrics.stepDistribution.histogram)}`,
   ];
   return lines.join('\n');
-}
-
-export function extractScores(result: DSLEvalResult): number {
-  return result.overallScore;
 }

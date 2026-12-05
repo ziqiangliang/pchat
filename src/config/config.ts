@@ -6,8 +6,6 @@
 // ==================== 画布配置 ====================
 export const CANVAS_WIDTH = 800;
 export const CANVAS_HEIGHT = 500;
-export const CENTER_X = CANVAS_WIDTH / 2;
-export const CENTER_Y = CANVAS_HEIGHT / 2;
 
 // ==================== 动画配置 ====================
 // 时间线动画总时长 (毫秒)
@@ -27,9 +25,6 @@ export const TTS_ANIMATION_DELAY = 500;
 
 // 步骤完成的最小等待时间 (毫秒)
 export const STEP_MIN_DURATION = 800;
-
-// 步骤完成检测间隔 (毫秒)
-export const STEP_COMPLETE_CHECK_INTERVAL = 100;
 
 // 时间线事件触发间隔 (毫秒)
 export const TIMELINE_EVENT_DELAY = 300;
@@ -68,67 +63,10 @@ export const NODE_CHAR_WIDTH_ENGLISH = 0.6;  // 英文字符 = 0.6 × fontSize
 // 圆形节点
 export const DEFAULT_NODE_RADIUS = 20;
 
-// ==================== 节点样式配置 ====================
-export const NODE_DEFAULT_OPACITY = 1;
-export const NODE_HIGHLIGHT_STROKE_WIDTH = 3;
-export const EDGE_HIGHLIGHT_STROKE_WIDTH = 3;
-
 // ==================== 布局优化器配置 ====================
 export const LAYOUT_OPTIMIZER_ENABLED = true;
-/** 评测 NODE_TOO_CLOSE 阈值（仅用于评分口径） */
-export const LAYOUT_MIN_NODE_DISTANCE = 90;
 export const LAYOUT_NODE_BOUNDARY_PADDING = 24;
 export const LAYOUT_MAX_ITERATIONS = 50;
 /** 两个节点矩形之间至少要留出的空隙 */
 export const LAYOUT_MIN_HORIZONTAL_GAP = 20;
 export const LAYOUT_MIN_VERTICAL_GAP = 12;
-
-// 保留旧配置用于向后兼容（deprecated）
-export const DEFAULT_NODE_LABEL_PADDING = 40;
-export const DEFAULT_NODE_HEIGHT = 50;
-
-// ==================== 导出统一配置对象 ====================
-export const config = {
-  canvas: {
-    width: CANVAS_WIDTH,
-    height: CANVAS_HEIGHT,
-    centerX: CENTER_X,
-    centerY: CENTER_Y
-  },
-  animation: {
-    timelineDuration: TIMELINE_DURATION,
-    nodeAnimationDuration: NODE_ANIMATION_DURATION,
-    addStaggerDelay: ADD_STAGGER_DELAY,
-    stepBaseInterval: STEP_BASE_INTERVAL,
-    ttsAnimationDelay: TTS_ANIMATION_DELAY,
-    timelineEventDelay: TIMELINE_EVENT_DELAY,
-    typingBaseDelay: TYPING_BASE_DELAY,
-    typingPerCharDelay: TYPING_PER_CHAR_DELAY
-  },
-  annotation: {
-    offset: ANNOTATION_OFFSET,
-    angleOffset: ANGLE_ANNOTATION_OFFSET
-  },
-  node: {
-    defaultOpacity: NODE_DEFAULT_OPACITY,
-    highlightStrokeWidth: NODE_HIGHLIGHT_STROKE_WIDTH,
-    edgeHighlightStrokeWidth: EDGE_HIGHLIGHT_STROKE_WIDTH,
-    defaultLabelPadding: DEFAULT_NODE_LABEL_PADDING,
-    defaultHeight: DEFAULT_NODE_HEIGHT,
-    defaultRadius: DEFAULT_NODE_RADIUS,
-    padding: NODE_PADDING,
-    minWidth: NODE_MIN_WIDTH,
-    maxWidth: NODE_MAX_WIDTH,
-    minHeight: NODE_MIN_HEIGHT,
-    maxHeight: NODE_MAX_HEIGHT,
-    lineHeightRatio: NODE_LINE_HEIGHT_RATIO,
-    charWidthChinese: NODE_CHAR_WIDTH_CHINESE,
-    charWidthEnglish: NODE_CHAR_WIDTH_ENGLISH
-  },
-  optimizer: {
-    enabled: LAYOUT_OPTIMIZER_ENABLED,
-    minNodeDistance: LAYOUT_MIN_NODE_DISTANCE,
-    boundaryPadding: LAYOUT_NODE_BOUNDARY_PADDING,
-    maxIterations: LAYOUT_MAX_ITERATIONS
-  }
-};
