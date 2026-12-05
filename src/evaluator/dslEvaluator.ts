@@ -2,18 +2,20 @@ import {
   CANVAS_WIDTH,
   CANVAS_HEIGHT,
   DEFAULT_NODE_RADIUS,
-  LAYOUT_MIN_NODE_DISTANCE,
   NODE_MIN_WIDTH,
   NODE_MIN_HEIGHT
 } from '../config/config';
 import {
+  getNodeBox,
   getNodeLabelBounds,
-  getEdgeLabelBounds,
+  placeEdgeLabel,
   labelBoundsOverlap,
   nodeLabelsOverlap,
   overlapArea,
+  type LabelBounds,
 } from '../utils/nodeLabelMetrics';
 import { safeParseDSL } from '../utils/jsonParser';
+import { layoutOptimizer, buildNodeVisibility } from '../engines/layoutOptimizer';
 import {
   DSL,
   Edge,
@@ -44,6 +46,9 @@ const SEVERITY_PENALTY: Record<IssueSeverity, number> = {
   warning: 8,
   info: 2
 };
+
+/** 两个节点盒子的可见间隙小于该值时提示「过近」 */
+const MIN_VISUAL_GAP = 8;
 
 function issue(
   severity: IssueSeverity,
@@ -266,15 +271,21 @@ function checkVisibleLayout(visibleNodes: Node[], stepIndex: number, issues: Eva
         ));
       }
 
+      // 「过近」按盒子间隙判定：绝对中心距对 50~250px 宽窄差异很大的节点没有意义
       const posA = getNodePosition(a);
       const posB = getNodePosition(b);
-      const distance = Math.hypot(posA.x - posB.x, posA.y - posB.y);
-      if (distance > 0 && distance < LAYOUT_MIN_NODE_DISTANCE) {
+      const boxA = getNodeBox(a);
+      const boxB = getNodeBox(b);
+      const gap = Math.max(
+        Math.abs(posA.x - posB.x) - (boxA.width + boxB.width) / 2,
+        Math.abs(posA.y - posB.y) - (boxA.height + boxB.height) / 2
+      );
+      if (gap >= 0 && gap < MIN_VISUAL_GAP) {
         issues.push(issue(
           'info',
           'layout',
           'NODE_TOO_CLOSE',
-          `节点 "${a.id}" 与 "${b.id}" 间距过近（${Math.round(distance)}px）`,
+          `节点 "${a.id}" 与 "${b.id}" 间距过近（间隙约 ${Math.round(gap)}px）`,
           { stepIndex, path: `steps[${stepIndex}]` }
         ));
       }
@@ -298,22 +309,27 @@ function checkVisibleEdgeLabels(
   reportedEdgePairs: Set<string>,
   reportedEdgeNodePairs: Set<string>
 ): void {
+  // 后摆的标签把先摆的当作障碍，避免同一区域的多条边 label 互相压住
+  const obstacles = visibleNodes.map((node) => getNodeLabelBounds(node));
+
   const labeledEdges = visibleEdges
     .map((edge) => {
       const fromNode = nodeRegistry.get(edge.from);
       const toNode = nodeRegistry.get(edge.to);
       if (!fromNode || !toNode) return null;
 
-      const bounds = getEdgeLabelBounds(
+      const placement = placeEdgeLabel(
         edge.label,
         getNodePosition(fromNode),
-        getNodePosition(toNode)
+        getNodePosition(toNode),
+        obstacles
       );
-      if (!bounds) return null;
+      if (!placement) return null;
 
-      return { edge, bounds };
+      obstacles.push(placement.bounds);
+      return { edge, bounds: placement.bounds };
     })
-    .filter((item): item is { edge: VisibleEdge; bounds: ReturnType<typeof getEdgeLabelBounds> & object } => Boolean(item));
+    .filter((item): item is { edge: VisibleEdge; bounds: LabelBounds } => Boolean(item));
 
   for (let i = 0; i < labeledEdges.length; i++) {
     for (let j = i + 1; j < labeledEdges.length; j++) {
@@ -338,10 +354,10 @@ function checkVisibleEdgeLabels(
 
   labeledEdges.forEach(({ edge, bounds }) => {
     visibleNodes.forEach((node) => {
-      const nodeBounds = getNodeLabelBounds(node);
-      if (!labelBoundsOverlap(bounds, nodeBounds)) return;
+      const nodeBox = getNodeLabelBounds(node);
+      if (!labelBoundsOverlap(bounds, nodeBox)) return;
 
-      const overlap = Math.round(overlapArea(bounds, nodeBounds));
+      const overlap = Math.round(overlapArea(bounds, nodeBox));
       const pairKey = `${edge.key}|${node.id}`;
       if (reportedEdgeNodePairs.has(pairKey)) return;
       reportedEdgeNodePairs.add(pairKey);
@@ -364,6 +380,23 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
   const visibleEdges: VisibleEdge[] = [];
   const reportedEdgeLabelPairs = new Set<string>();
   const reportedEdgeNodeLabelPairs = new Set<string>();
+
+  // 评分口径对齐真实渲染：先跑一遍本地布局修正，再按修正后的坐标检查重叠/越界
+  const allNodes: Node[] = [];
+  const allEdges: Edge[] = [];
+  dsl.steps.forEach((step) => {
+    step.add?.forEach((node) => {
+      if (node?.id) allNodes.push(node);
+    });
+    step.connect?.forEach((edge) => {
+      if (edge?.from && edge?.to) allEdges.push(edge);
+    });
+  });
+  const layoutPositions = layoutOptimizer.optimize(allNodes, allEdges, buildNodeVisibility(dsl));
+  const place = (node: Node): Node => {
+    const pos = layoutPositions.get(node.id);
+    return pos ? { ...node, x: pos.x, y: pos.y } : node;
+  };
 
   dsl.steps.forEach((step, stepIndex) => {
     if (!stepHasAction(step)) {
@@ -403,7 +436,7 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
       }
 
       knownNodes.add(node.id);
-      nodeRegistry.set(node.id, node);
+      nodeRegistry.set(node.id, place(node));
     });
 
     step.connect?.forEach((edge) => {

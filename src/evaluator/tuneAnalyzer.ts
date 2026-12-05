@@ -119,12 +119,13 @@ export function adjustTuneParams(
   }
 
   if (hasNodeLayoutIssues || hasEdgeLabelIssues) {
-    if (nextParams.minHorizontalSpacing < 150) {
-      nextParams.minHorizontalSpacing += 20;
+    // 这里的间距是「节点盒之间的空隙」，不是中心距
+    if (nextParams.minHorizontalSpacing < 64) {
+      nextParams.minHorizontalSpacing += 8;
       changes.push(`prompt.minHorizontalSpacing → ${nextParams.minHorizontalSpacing}`);
     }
-    if (nextParams.minVerticalSpacing < 120) {
-      nextParams.minVerticalSpacing += 20;
+    if (nextParams.minVerticalSpacing < 48) {
+      nextParams.minVerticalSpacing += 8;
       changes.push(`prompt.minVerticalSpacing → ${nextParams.minVerticalSpacing}`);
     }
   }

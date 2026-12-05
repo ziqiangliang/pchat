@@ -14,8 +14,8 @@ export interface PromptTuneParams {
 export const DEFAULT_PROMPT_TUNE_PARAMS: PromptTuneParams = {
   maxSteps: 8,
   maxNodesPerStep: 1,
-  minHorizontalSpacing: 160,
-  minVerticalSpacing: 120,
+  minHorizontalSpacing: 40,
+  minVerticalSpacing: 24,
   emphasizeDataLayoutForAlgorithm: true,
   emphasizeVertexLabel: false,
   emphasizeRemoveCleanup: true,

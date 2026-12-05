@@ -7,8 +7,15 @@ import {
   ANNOTATION_OFFSET,
   DEFAULT_NODE_RADIUS
 } from '../config';
-import { calculateNodeWidth, calculateNodeHeight } from '../utils/nodeLabelMetrics';
-import { layoutOptimizer } from '../engines/layoutOptimizer';
+import {
+  getNodeBox,
+  getNodeLabelBounds,
+  placeEdgeLabel,
+  EDGE_LABEL_Y_OFFSET,
+  type LabelBounds,
+  type EdgeLabelPlacement as Placement
+} from '../utils/nodeLabelMetrics';
+import { layoutOptimizer, buildNodeVisibility } from '../engines/layoutOptimizer';
 import { useCanvasGesture } from '../hooks/useCanvasGesture';
 
 interface GraphCanvasProps {
@@ -69,6 +76,9 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     return edges.map(e => `${e.from}-${e.to}`).join('|');
   }, [edges]);
 
+  // 只有会同时出现在同一屏上的节点才需要互相避让
+  const nodeVisibility = useMemo(() => buildNodeVisibility(dsl), [dsl]);
+
   const positions = useMemo(() => {
     const allNodes = nodes ? Array.from(nodes.values()) : [];
     const posMap = new Map<string, Position>();
@@ -94,7 +104,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
       };
     });
 
-    const optimizedPositions = layoutOptimizer.optimize(processedNodes, edges);
+    const optimizedPositions = layoutOptimizer.optimize(processedNodes, edges, nodeVisibility);
     
     optimizedPositions.forEach((pos, id) => {
       posMap.set(id, pos);
@@ -124,7 +134,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
       });
 
     return posMap;
-  }, [nodesKey, edgesKey, nodes, edges]);
+  }, [nodesKey, edgesKey, nodes, edges, nodeVisibility]);
 
   const renderNode = useCallback((node: Node, pos: Position, isVisible: boolean) => {
     if (!node || !node.id || !pos) return null;
@@ -137,8 +147,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const customStyle = node.style || {};
 
     const label = node.label || '';
-    const width = node.size?.width || calculateNodeWidth(label, style.fontSize);
-    const height = node.size?.height || calculateNodeHeight(label, style.fontSize);
+    const { width, height } = getNodeBox(node);
     const radius = node.size?.radius || DEFAULT_NODE_RADIUS;
 
     let animationStyle = {};
@@ -287,7 +296,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     );
   }, [positions, timelineAnimations]);
 
-  const renderEdge = useCallback((edge: Edge, isVisible: boolean) => {
+  const renderEdge = useCallback((edge: Edge, isVisible: boolean, labelPlacement?: Placement) => {
     if (!edge || !edge.from || !edge.to) return null;
 
     const fromPos = positions.get(edge.from);
@@ -333,10 +342,10 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
             transition: 'opacity 0.3s ease, filter 0.3s ease'
           }}
         />
-        {edge.label && (
+        {edge.label && labelPlacement && (
           <text
-            x={midX}
-            y={midY - 10}
+            x={labelPlacement.x}
+            y={labelPlacement.y - EDGE_LABEL_Y_OFFSET}
             textAnchor="middle"
             fontSize={12}
             fill={stroke}
@@ -355,6 +364,43 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
   const safeNodes = nodes ? Array.from(nodes.values()) : [];
   const safeVisibleNodeIds = visibleNodeIds instanceof Set ? visibleNodeIds : new Set<string>();
   const safeVisibleEdgeIds = visibleEdgeIds instanceof Set ? visibleEdgeIds : new Set<string>();
+
+  // 边 label 需要避开「当前屏上可见」的节点文字，也必须互相避让
+  const visibleNodeBounds = useMemo(() => {
+    const bounds: LabelBounds[] = [];
+    if (!nodes) return bounds;
+
+    safeVisibleNodeIds.forEach((id) => {
+      const node = nodes.get(id);
+      const pos = positions.get(id);
+      if (node && pos) bounds.push(getNodeLabelBounds(node, pos));
+    });
+
+    return bounds;
+  }, [nodes, positions, safeVisibleNodeIds]);
+
+  // 按边的出现顺序依次摆位，后摆的标签把先摆的当作障碍
+  const edgeLabelPlacements = useMemo(() => {
+    const placements = new WeakMap<Edge, Placement>();
+    const obstacles = [...visibleNodeBounds];
+
+    safeEdges.forEach((edge) => {
+      if (!safeVisibleEdgeIds.has(`${edge.from}-${edge.to}`)) return;
+      if (!edge.label) return;
+
+      const fromPos = positions.get(edge.from);
+      const toPos = positions.get(edge.to);
+      if (!fromPos || !toPos) return;
+
+      const placement = placeEdgeLabel(edge.label, fromPos, toPos, obstacles);
+      if (!placement) return;
+
+      obstacles.push(placement.bounds);
+      placements.set(edge, placement);
+    });
+
+    return placements;
+  }, [safeEdges, safeVisibleEdgeIds, positions, visibleNodeBounds]);
 
   const svgTransform = `translate(${viewport.offsetX}, ${viewport.offsetY}) scale(${viewport.scale})`;
 
@@ -418,7 +464,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
         </defs>
 
         <g transform={svgTransform}>
-          {safeEdges.map(edge => renderEdge(edge, safeVisibleEdgeIds.has(`${edge.from}-${edge.to}`)))}
+          {safeEdges.map(edge => renderEdge(edge, safeVisibleEdgeIds.has(`${edge.from}-${edge.to}`), edgeLabelPlacements.get(edge)))}
           {activeTimelineEvents.map(event => renderTimelineEvent(event))}
           {safeNodes.map(node => {
             const pos = positions.get(node.id);
