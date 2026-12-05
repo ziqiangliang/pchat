@@ -1,4 +1,6 @@
 import {
+  CANVAS_WIDTH,
+  CANVAS_HEIGHT,
   NODE_PADDING,
   NODE_MIN_WIDTH,
   NODE_MAX_WIDTH,
@@ -75,6 +77,28 @@ export interface LabelBounds {
   height: number;
 }
 
+/**
+ * 节点实际占用的尺寸：模型声明的 size 只是下限，装不下文字就会被撑大。
+ * 渲染（GraphCanvas）与布局修正（LayoutOptimizer）必须共用这一个口径。
+ */
+export function getNodeBox(node: Node): { width: number; height: number } {
+  const nodeType: NodeType = node.type || 'concept';
+  const style = NODE_STYLES[nodeType] || NODE_STYLES.concept;
+  const label = node.label || '';
+
+  const labelWidth = calculateNodeWidth(label, style.fontSize);
+  const labelHeight = calculateNodeHeight(label, style.fontSize);
+
+  const declaredWidth = node.size?.width ?? (node.size?.radius ? node.size.radius * 2 : 0);
+  const declaredHeight = node.size?.height ?? (node.size?.radius ? node.size.radius * 2 : 0);
+  const minSide = style.shape === 'circle' ? DEFAULT_NODE_RADIUS * 2 : 0;
+
+  return {
+    width: Math.max(declaredWidth, labelWidth, minSide),
+    height: Math.max(declaredHeight, labelHeight, minSide),
+  };
+}
+
 export function getNodeLabelBounds(node: Node, position?: { x: number; y: number }): LabelBounds {
   const pos = position ?? {
     x: node.x ?? node.pos?.x ?? 0,
@@ -82,27 +106,9 @@ export function getNodeLabelBounds(node: Node, position?: { x: number; y: number
   };
 
   const nodeType: NodeType = node.type || 'concept';
-  const style = NODE_STYLES[nodeType];
-  const label = node.label || '';
+  const style = NODE_STYLES[nodeType] || NODE_STYLES.concept;
 
-  let width: number;
-  let height: number;
-
-  if (node.size?.width && node.size?.height) {
-    width = node.size.width;
-    height = node.size.height;
-  } else {
-    width = calculateNodeWidth(label, style.fontSize);
-    height = calculateNodeHeight(label, style.fontSize);
-  }
-
-  // 圆形节点本体较小，但 label 按文字包围盒渲染，与 GraphCanvas 一致
-  if (style.shape === 'circle' && !node.size?.width) {
-    const minSide = Math.max(width, DEFAULT_NODE_RADIUS * 2);
-    width = Math.max(width, minSide);
-    height = Math.max(height, minSide);
-  }
-
+  const { width, height } = getNodeBox(node);
   const textCenterY = pos.y + style.fontSize / 3;
 
   return {
@@ -151,18 +157,183 @@ export function getEdgeLabelBounds(
   const trimmed = label?.trim();
   if (!trimmed) return null;
 
-  const midX = (fromPos.x + toPos.x) / 2;
-  const midY = (fromPos.y + toPos.y) / 2;
-  const baselineY = midY - yOffset;
-  const width = calculateTextWidth(trimmed, fontSize);
+  return edgeLabelBoundsAt(
+    trimmed,
+    (fromPos.x + toPos.x) / 2,
+    (fromPos.y + toPos.y) / 2,
+    fontSize,
+    yOffset
+  );
+}
+
+function edgeLabelBoundsAt(
+  label: string,
+  cx: number,
+  cy: number,
+  fontSize: number,
+  yOffset: number
+): LabelBounds {
+  const baselineY = cy - yOffset;
+  const width = calculateTextWidth(label, fontSize);
   const height = fontSize * NODE_LINE_HEIGHT_RATIO;
 
   return {
-    left: midX - width / 2,
-    right: midX + width / 2,
+    left: cx - width / 2,
+    right: cx + width / 2,
     top: baselineY - height * 0.85,
     bottom: baselineY + height * 0.15,
     width,
     height,
   };
+}
+
+export interface EdgeLabelPlacement {
+  /** 文字锚点（text-anchor=middle 的 x，基线上移 yOffset 前的 y） */
+  x: number;
+  y: number;
+  bounds: LabelBounds;
+}
+
+/** 从中点开始向两端扩散的候选位置，同样干净时优先靠近中点 */
+const EDGE_LABEL_CANDIDATE_T = [0.5, 0.38, 0.62, 0.26, 0.74];
+
+/** 与评测判定保持一致的 4px 容差 */
+const EDGE_LABEL_SAFETY_PADDING = 4;
+
+/**
+ * 边 label 的摆位：默认画在中点，被节点文字压住时沿边滑到最近的空位。
+ * 渲染与评测必须共用这个函数，否则分数会和画面不一致。
+ */
+export function placeEdgeLabel(
+  label: string,
+  fromPos: { x: number; y: number },
+  toPos: { x: number; y: number },
+  obstacles: LabelBounds[] = [],
+  fontSize = EDGE_LABEL_FONT_SIZE,
+  yOffset = EDGE_LABEL_Y_OFFSET
+): EdgeLabelPlacement | null {
+  const trimmed = label?.trim();
+  if (!trimmed) return null;
+
+  const inflated = obstacles.map((box) => ({
+    ...box,
+    left: box.left - EDGE_LABEL_SAFETY_PADDING,
+    right: box.right + EDGE_LABEL_SAFETY_PADDING,
+    top: box.top - EDGE_LABEL_SAFETY_PADDING,
+    bottom: box.bottom + EDGE_LABEL_SAFETY_PADDING,
+  }));
+
+  const placements: EdgeLabelPlacement[] = [];
+  let bestIndex = 0;
+  let bestScore = Infinity;
+
+  EDGE_LABEL_CANDIDATE_T.forEach((t, index) => {
+    const cx = fromPos.x + (toPos.x - fromPos.x) * t;
+    const cy = fromPos.y + (toPos.y - fromPos.y) * t;
+    const bounds = edgeLabelBoundsAt(trimmed, cx, cy, fontSize, yOffset);
+    placements.push({ x: cx, y: cy, bounds });
+
+    let overlap = 0;
+    for (const box of inflated) {
+      overlap += overlapArea(bounds, box);
+    }
+
+    const outOfCanvas = isOutOfCanvas(bounds);
+
+    // 重叠面积为主，越出画布重罚，其余按候选顺序（越靠近中点越优先）打破平局
+    const score = overlap + (outOfCanvas ? 1e6 : 0) + index;
+
+    if (score < bestScore) {
+      bestScore = score;
+      bestIndex = placements.length - 1;
+    }
+  });
+
+  let best = placements[bestIndex];
+
+  // 边太短、标签塞不进两个端点之间时，沿边的法线方向挪出障碍
+  if (totalOverlap(best.bounds, inflated) > 0) {
+    const len = Math.hypot(toPos.x - fromPos.x, toPos.y - fromPos.y) || 1;
+    const nx = -(toPos.y - fromPos.y) / len;
+    const ny = (toPos.x - fromPos.x) / len;
+
+    const candidates = [
+      escapeFromObstacles(best.bounds, inflated, nx, ny),
+      escapeFromObstacles(best.bounds, inflated, -nx, -ny),
+    ]
+      .filter((box) => !isOutOfCanvas(box))
+      .sort((a, b) => totalOverlap(a, inflated) - totalOverlap(b, inflated));
+
+    if (candidates.length > 0 && totalOverlap(candidates[0], inflated) < totalOverlap(best.bounds, inflated)) {
+      const escaped = candidates[0];
+      best = {
+        x: (escaped.left + escaped.right) / 2,
+        y: escaped.top + escaped.height * 0.85 + yOffset,
+        bounds: escaped,
+      };
+    }
+  }
+
+  return best;
+}
+
+function totalOverlap(bounds: LabelBounds, obstacles: LabelBounds[]): number {
+  let sum = 0;
+  for (const box of obstacles) sum += overlapArea(bounds, box);
+  return sum;
+}
+
+function isOutOfCanvas(bounds: LabelBounds): boolean {
+  return (
+    bounds.left < 0 ||
+    bounds.right > CANVAS_WIDTH ||
+    bounds.top < 0 ||
+    bounds.bottom > CANVAS_HEIGHT
+  );
+}
+
+function shiftBounds(bounds: LabelBounds, dx: number, dy: number): LabelBounds {
+  return {
+    ...bounds,
+    left: bounds.left + dx,
+    right: bounds.right + dx,
+    top: bounds.top + dy,
+    bottom: bounds.bottom + dy,
+  };
+}
+
+/** 沿 (nx, ny) 方向把标签挪出所有障碍，最多迭代 4 轮避免来回震荡 */
+function escapeFromObstacles(
+  bounds: LabelBounds,
+  obstacles: LabelBounds[],
+  nx: number,
+  ny: number
+): LabelBounds {
+  let box = bounds;
+
+  for (let round = 0; round < 4; round++) {
+    let moved = false;
+
+    for (const obstacle of obstacles) {
+      if (overlapArea(box, obstacle) <= 0) continue;
+
+      if (Math.abs(nx) >= Math.abs(ny)) {
+        const shift = nx >= 0
+          ? obstacle.right - box.left + EDGE_LABEL_SAFETY_PADDING
+          : obstacle.left - box.right - EDGE_LABEL_SAFETY_PADDING;
+        box = shiftBounds(box, shift, 0);
+      } else {
+        const shift = ny >= 0
+          ? obstacle.bottom - box.top + EDGE_LABEL_SAFETY_PADDING
+          : obstacle.top - box.bottom - EDGE_LABEL_SAFETY_PADDING;
+        box = shiftBounds(box, 0, shift);
+      }
+
+      moved = true;
+    }
+
+    if (!moved) break;
+  }
+
+  return box;
 }

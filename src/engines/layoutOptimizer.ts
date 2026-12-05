@@ -1,36 +1,94 @@
-import { Node, Edge, Position } from '../types';
+import { Node, Edge, Position, DSL } from '../types';
 import {
   CANVAS_WIDTH,
   CANVAS_HEIGHT,
   LAYOUT_OPTIMIZER_ENABLED,
-  LAYOUT_MIN_NODE_DISTANCE,
   LAYOUT_NODE_BOUNDARY_PADDING,
   LAYOUT_MAX_ITERATIONS,
-  NODE_MIN_WIDTH,
-  NODE_MIN_HEIGHT,
-  NODE_MAX_WIDTH,
-  NODE_MAX_HEIGHT,
-  DEFAULT_NODE_RADIUS,
-  NODE_PADDING,
-  NODE_LINE_HEIGHT_RATIO,
-  NODE_CHAR_WIDTH_CHINESE,
-  NODE_CHAR_WIDTH_ENGLISH
+  LAYOUT_MIN_HORIZONTAL_GAP,
+  LAYOUT_MIN_VERTICAL_GAP,
+  NODE_LINE_HEIGHT_RATIO
 } from '../config';
+import { getNodeBox, calculateTextWidth, EDGE_LABEL_FONT_SIZE } from '../utils/nodeLabelMetrics';
+
+/** nodeId -> 该节点可见的步骤下标集合 */
+export type NodeVisibility = Map<string, Set<number>>;
+
+/**
+ * 统计每个节点在哪些步骤可见。
+ * 模型经常用「同一坐标 + remove 替换」表达同一位置上的时序对象（如握手包），
+ * 这些节点从不共存，不能被布局修正推开。
+ */
+export function buildNodeVisibility(dsl: DSL | null | undefined): NodeVisibility {
+  const visibility: NodeVisibility = new Map();
+  if (!dsl?.steps) return visibility;
+
+  const open = new Map<string, number>();
+
+  const close = (id: string, start: number, end: number) => {
+    const steps = visibility.get(id) ?? new Set<number>();
+    for (let i = start; i < end; i++) steps.add(i);
+    visibility.set(id, steps);
+  };
+
+  dsl.steps.forEach((step, index) => {
+    // 与渲染/评测一致：同一步内先 add 后 remove
+    step.add?.forEach((node) => {
+      if (!node?.id) return;
+      if (!open.has(node.id)) open.set(node.id, index);
+    });
+
+    step.remove?.forEach((id) => {
+      const start = open.get(id);
+      if (start === undefined) return;
+      close(id, start, index);
+      open.delete(id);
+    });
+  });
+
+  open.forEach((start, id) => close(id, start, dsl.steps.length));
+
+  return visibility;
+}
 
 export interface OptimizerConfig {
   enabled: boolean;
-  minNodeDistance: number;
   boundaryPadding: number;
   maxIterations: number;
+  minHorizontalGap: number;
+  minVerticalGap: number;
 }
 
 const DEFAULT_CONFIG: OptimizerConfig = {
   enabled: LAYOUT_OPTIMIZER_ENABLED,
-  minNodeDistance: LAYOUT_MIN_NODE_DISTANCE,
   boundaryPadding: LAYOUT_NODE_BOUNDARY_PADDING,
-  maxIterations: LAYOUT_MAX_ITERATIONS
+  maxIterations: LAYOUT_MAX_ITERATIONS,
+  minHorizontalGap: LAYOUT_MIN_HORIZONTAL_GAP,
+  minVerticalGap: LAYOUT_MIN_VERTICAL_GAP
 };
 
+interface Box {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const LABEL_SAFETY_GAP = 6;
+/** 带标签的边，两个端点之间为 label 预留的净空 */
+const EDGE_LABEL_LANE_PADDING = 12;
+
+/**
+ * 布局修正器（不是布局引擎）
+ *
+ * 坐标由模型自己给出，这里只做两件本地必须做的事：
+ * 1. 按文字度量撑开装不下 label 的节点盒，并把盒子收回画布内；
+ * 2. 用「矩形分离」把互相压住的盒子沿穿透更浅的方向推开。
+ *
+ * 它不发明任何版式（没有 flow / network / geometry / data 分支），
+ * 因此不会覆盖模型对结构关系的表达。
+ */
 export class LayoutOptimizer {
   private config: OptimizerConfig;
 
@@ -38,25 +96,43 @@ export class LayoutOptimizer {
     this.config = { ...DEFAULT_CONFIG, ...config };
   }
 
-  optimize(nodes: Node[], _edges: Edge[]): Map<string, Position> {
-    if (!this.config.enabled || nodes.length === 0) {
+  optimize(nodes: Node[], edges: Edge[] = [], visibility?: NodeVisibility): Map<string, Position> {
+    if (!nodes || nodes.length === 0) {
+      return new Map<string, Position>();
+    }
+
+    if (!this.config.enabled) {
       return this.extractOriginalPositions(nodes);
     }
 
-    const positions = new Map<string, Position>();
-
-    nodes.forEach(node => {
-      positions.set(node.id, this.constrainToBounds(node));
+    const boxes: Box[] = nodes.map((node) => {
+      const { width, height } = getNodeBox(node);
+      return {
+        id: node.id,
+        x: node.x ?? CANVAS_WIDTH / 2,
+        y: node.y ?? CANVAS_HEIGHT / 2,
+        width,
+        height
+      };
     });
 
-    this.resolveCollisions(positions, nodes);
+    for (let iter = 0; iter < this.config.maxIterations; iter++) {
+      const separated = this.separate(boxes, visibility);
+      const reserved = this.reserveEdgeLabelLanes(boxes, edges);
+      this.clampAll(boxes);
+      if (!separated && !reserved) break;
+    }
 
+    const positions = new Map<string, Position>();
+    boxes.forEach((box) => {
+      positions.set(box.id, { x: box.x, y: box.y });
+    });
     return positions;
   }
 
   private extractOriginalPositions(nodes: Node[]): Map<string, Position> {
     const positions = new Map<string, Position>();
-    nodes.forEach(node => {
+    nodes.forEach((node) => {
       positions.set(node.id, {
         x: node.x ?? CANVAS_WIDTH / 2,
         y: node.y ?? CANVAS_HEIGHT / 2
@@ -65,114 +141,127 @@ export class LayoutOptimizer {
     return positions;
   }
 
-  private constrainToBounds(node: Node): Position {
-    const padding = this.config.boundaryPadding;
-    let x = node.x ?? CANVAS_WIDTH / 2;
-    let y = node.y ?? CANVAS_HEIGHT / 2;
+  /** 返回是否发生了位移 */
+  private separate(boxes: Box[], visibility?: NodeVisibility): boolean {
+    const gapX = this.config.minHorizontalGap;
+    const gapY = this.config.minVerticalGap;
+    let moved = false;
 
-    const nodeWidth = this.getNodeWidth(node);
-    const nodeHeight = this.getNodeHeight(node);
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i];
+        const b = boxes[j];
 
-    const minX = padding + nodeWidth / 2;
-    const maxX = CANVAS_WIDTH - padding - nodeWidth / 2;
-    const minY = padding + nodeHeight / 2;
-    const maxY = CANVAS_HEIGHT - padding - nodeHeight / 2;
+        if (!this.canCoexist(a.id, b.id, visibility)) continue;
 
-    x = Math.max(minX, Math.min(x, maxX));
-    y = Math.max(minY, Math.min(y, maxY));
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const contactX = (a.width + b.width) / 2;
+        const contactY = (a.height + b.height) / 2;
+        // 评测按 4px 容差判定"文字互压"，这里留 6px 安全余量
+        const overlapX = contactX + LABEL_SAFETY_GAP - Math.abs(dx);
+        const overlapY = contactY + LABEL_SAFETY_GAP - Math.abs(dy);
+        // 只有真的压住（或贴得过近）才推开，避免把模型排好的版式无意义地挪动
+        if (overlapX <= 0 || overlapY <= 0) continue;
 
-    return { x, y };
+        // 沿穿透更浅的轴分离，位移最小，保留模型原本的版式意图；
+        // 一次推到「接触 + 最小间隙」，保证收敛后不会只是勉强贴边
+        if (overlapX <= overlapY) {
+          const push = (contactX + gapX - Math.abs(dx)) / 2;
+          const dir = dx === 0 ? 1 : Math.sign(dx);
+          a.x -= dir * push;
+          b.x += dir * push;
+        } else {
+          const push = (contactY + gapY - Math.abs(dy)) / 2;
+          const dir = dy === 0 ? 1 : Math.sign(dy);
+          a.y -= dir * push;
+          b.y += dir * push;
+        }
+        moved = true;
+      }
+    }
+
+    return moved;
   }
 
-  private resolveCollisions(positions: Map<string, Position>, nodes: Node[]): void {
-    const minDist = this.config.minNodeDistance;
+  /**
+   * 带 label 的边必须在两个端点之间留出放置文字的空间，
+   * 否则标签无论画在边的哪个位置都会压住某一端的节点。
+   */
+  private reserveEdgeLabelLanes(boxes: Box[], edges: Edge[]): boolean {
+    if (!edges || edges.length === 0) return false;
 
-    for (let iter = 0; iter < this.config.maxIterations; iter++) {
-      let hasCollision = false;
+    const byId = new Map<string, Box>();
+    boxes.forEach((box) => byId.set(box.id, box));
 
-      for (let i = 0; i < nodes.length; i++) {
-        for (let j = i + 1; j < nodes.length; j++) {
-          const posA = positions.get(nodes[i].id)!;
-          const posB = positions.get(nodes[j].id)!;
+    let moved = false;
 
-          const distance = this.getDistance(posA, posB);
+    edges.forEach((edge) => {
+      const label = edge.label?.trim();
+      if (!label) return;
 
-          if (distance < minDist && distance > 0.001) {
-            hasCollision = true;
+      const a = byId.get(edge.from);
+      const b = byId.get(edge.to);
+      if (!a || !b || a === b) return;
 
-            const dx = posB.x - posA.x;
-            const dy = posB.y - posA.y;
-            const pushDist = (minDist - distance) / 2;
-            const ratio = pushDist / distance;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const labelWidth = calculateTextWidth(label, EDGE_LABEL_FONT_SIZE) + EDGE_LABEL_LANE_PADDING;
+      const labelHeight = EDGE_LABEL_FONT_SIZE * NODE_LINE_HEIGHT_RATIO + EDGE_LABEL_LANE_PADDING;
 
-            positions.set(nodes[i].id, {
-              x: posA.x - dx * ratio,
-              y: posA.y - dy * ratio
-            });
-            positions.set(nodes[j].id, {
-              x: posB.x + dx * ratio,
-              y: posB.y + dy * ratio
-            });
-          }
-        }
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const need = (a.width + b.width) / 2 + labelWidth;
+        const gap = Math.abs(dx);
+        if (gap >= need) return;
+
+        const push = (need - gap) / 2;
+        const dir = dx === 0 ? 1 : Math.sign(dx);
+        a.x -= dir * push;
+        b.x += dir * push;
+      } else {
+        const need = (a.height + b.height) / 2 + labelHeight;
+        const gap = Math.abs(dy);
+        if (gap >= need) return;
+
+        const push = (need - gap) / 2;
+        const dir = dy === 0 ? 1 : Math.sign(dy);
+        a.y -= dir * push;
+        b.y += dir * push;
       }
 
-      nodes.forEach(node => {
-        const pos = positions.get(node.id)!;
-        const constrained = this.constrainToBounds({ ...node, x: pos.x, y: pos.y });
-        positions.set(node.id, constrained);
-      });
+      moved = true;
+    });
 
-      if (!hasCollision) break;
-    }
+    return moved;
   }
 
-  private getDistance(a: Position, b: Position): number {
-    return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
+  private canCoexist(a: string, b: string, visibility?: NodeVisibility): boolean {
+    if (!visibility) return true;
+
+    const stepsA = visibility.get(a);
+    const stepsB = visibility.get(b);
+    // 缺省视为一直可见，保守处理
+    if (!stepsA || !stepsB) return true;
+
+    const [small, large] = stepsA.size <= stepsB.size ? [stepsA, stepsB] : [stepsB, stepsA];
+    for (const step of small) {
+      if (large.has(step)) return true;
+    }
+    return false;
   }
 
-  private getNodeWidth(node: Node): number {
-    if (node.size?.width) return node.size.width;
-    if (node.size?.radius) return node.size.radius * 2;
-    if (node.type === 'vertex' || node.type === 'dataPoint' || node.type === 'event') {
-      return DEFAULT_NODE_RADIUS * 2;
-    }
+  private clampAll(boxes: Box[]): void {
+    const padding = this.config.boundaryPadding;
 
-    if (node.label && typeof node.label === 'string') {
-      const label = node.label.trim();
-      const chineseChars = (label.match(/[\u4e00-\u9fa5]/g) || []).length;
-      const otherChars = label.length - chineseChars;
-      const estimatedWidth = Math.ceil(
-        chineseChars * NODE_CHAR_WIDTH_CHINESE * 12 +
-        otherChars * NODE_CHAR_WIDTH_ENGLISH * 12 +
-        NODE_PADDING * 2
-      );
+    boxes.forEach((box) => {
+      const minX = padding + box.width / 2;
+      const maxX = CANVAS_WIDTH - padding - box.width / 2;
+      const minY = padding + box.height / 2;
+      const maxY = CANVAS_HEIGHT - padding - box.height / 2;
 
-      return Math.max(NODE_MIN_WIDTH, Math.min(estimatedWidth, NODE_MAX_WIDTH));
-    }
-
-    return NODE_MIN_WIDTH;
-  }
-
-  private getNodeHeight(node: Node): number {
-    if (node.size?.height) return node.size.height;
-    if (node.size?.radius) return node.size.radius * 2;
-    if (node.type === 'vertex' || node.type === 'dataPoint' || node.type === 'event') {
-      return DEFAULT_NODE_RADIUS * 2;
-    }
-
-    if (node.label && typeof node.label === 'string') {
-      const label = node.label.trim();
-      const lineBreaks = (label.match(/\n/g) || []).length;
-      const totalLines = lineBreaks + 1;
-      const estimatedHeight = Math.ceil(
-        NODE_MIN_HEIGHT + (totalLines - 1) * NODE_LINE_HEIGHT_RATIO * 14
-      );
-
-      return Math.max(NODE_MIN_HEIGHT, Math.min(estimatedHeight, NODE_MAX_HEIGHT));
-    }
-
-    return NODE_MIN_HEIGHT;
+      box.x = minX <= maxX ? Math.max(minX, Math.min(box.x, maxX)) : CANVAS_WIDTH / 2;
+      box.y = minY <= maxY ? Math.max(minY, Math.min(box.y, maxY)) : CANVAS_HEIGHT / 2;
+    });
   }
 }
 
