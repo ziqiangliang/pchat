@@ -1814,7 +1814,7 @@ body::after {
   display: none;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (orientation: landscape) and (max-height: 500px) {
   .mobile-step-bar {
     position: relative;
     display: flex;
@@ -2055,6 +2055,300 @@ body::after {
   }
 
   .chat-panel--empty .chat-drawer-handle {
+    display: none;
+  }
+}
+
+.msb-landscape-count {
+  display: none;
+}
+
+/* ===== 矮屏横屏：画布全幅，播放控件与对话抽屉悬浮 ===== */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app {
+    padding-bottom: 0;
+  }
+
+  .header {
+    display: none;
+  }
+
+  .main {
+    position: relative;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .canvas-area {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .canvas-card {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .canvas-card:hover {
+    box-shadow: none;
+  }
+
+  .canvas-controls-float,
+  .draggable-playback-controls,
+  .step-indicators {
+    display: none;
+  }
+
+  .step-text {
+    left: max(12px, env(safe-area-inset-left, 0px));
+    right: max(88px, calc(env(safe-area-inset-right, 0px) + 76px));
+    bottom: 56px;
+    max-width: 620px;
+    max-height: 54px;
+    overflow: hidden;
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .mobile-step-bar {
+    position: absolute;
+    top: 50%;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 52px;
+    height: auto;
+    padding: 0;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    z-index: 60;
+  }
+
+  .msb-nav,
+  .msb-more {
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-color: var(--border-default);
+  }
+
+  .msb-progress {
+    order: -1;
+    flex: 0 0 auto;
+    width: 100%;
+    margin: 0 0 2px;
+    justify-content: center;
+  }
+
+  .msb-dots,
+  .msb-count {
+    display: none;
+  }
+
+  .msb-landscape-count {
+    display: block;
+    min-width: 52px;
+    padding: 3px 4px;
+    border-radius: var(--radius-full);
+    background: var(--bg-glass);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .msb-more-menu {
+    right: 60px;
+    bottom: 0;
+  }
+
+  .msb-more {
+    margin-left: 0;
+  }
+
+  .chat-panel {
+    position: absolute;
+    left: 50%;
+    bottom: max(4px, env(safe-area-inset-bottom, 0px));
+    width: auto;
+    min-width: 0;
+    max-height: none;
+    margin: 0;
+    transform: translateX(-50%);
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+    animation: none;
+    z-index: 50;
+  }
+
+  .chat-panel .chat-header,
+  .chat-panel .content-area {
+    display: none;
+  }
+
+  .chat-panel .chat-drawer-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: auto;
+    min-width: 168px;
+    min-height: 44px;
+    padding: 10px 16px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-full);
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-md);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .chat-drawer-bar {
+    display: block;
+    width: 24px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-default);
+  }
+
+  .chat-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    display: block;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 101;
+  }
+
+  .chat-panel.mobile-expanded {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 60vh;
+    height: 60dvh;
+    min-height: 0;
+    transform: none;
+    background: var(--bg-card);
+    border: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.18);
+    overflow: hidden;
+    z-index: 102;
+  }
+
+  .chat-panel.mobile-expanded .content-area {
+    display: flex;
+    min-height: 0;
+  }
+
+  .chat-panel.mobile-expanded .chat-header {
+    display: flex;
+    padding: 8px 16px;
+  }
+
+  .chat-panel.mobile-expanded .chat-history {
+    display: block;
+    padding: 12px 16px;
+  }
+
+  .chat-panel.mobile-expanded .chat-input-area {
+    display: block;
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  }
+
+  .chat-panel.mobile-expanded .chat-drawer-handle {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 0 4px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .chat-input {
+    min-height: 44px;
+    max-height: 88px;
+    padding: 10px 14px;
+    font-size: 16px;
+  }
+
+  .chat-send-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chat-input-hint {
+    display: none;
+  }
+
+  .mobile-menu {
+    max-height: 100dvh;
+    overflow-y: auto;
+  }
+
+  .mobile-menu-header {
+    padding: 12px 20px;
+  }
+
+  .mobile-menu-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .mobile-menu-items {
+    padding: 8px 12px;
+  }
+
+  /* 横屏空态没有画布，直接展示可滚动的欢迎区与输入框 */
+  .app-empty .canvas-area {
+    display: none;
+  }
+
+  .app-empty .chat-panel--empty {
+    position: relative;
+    left: auto;
+    bottom: auto;
+    width: min(720px, 100%);
+    height: 100%;
+    margin: 0 auto;
+    transform: none;
+    background: var(--bg-card);
+    overflow: hidden;
+  }
+
+  .app-empty .chat-panel--empty .content-area {
+    display: flex;
+  }
+
+  .app-empty .chat-panel--empty .chat-history {
+    display: block;
+  }
+
+  .app-empty .chat-panel--empty .chat-input-area {
+    display: block;
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  }
+
+  .app-empty .chat-panel--empty .chat-drawer-handle {
     display: none;
   }
 }
