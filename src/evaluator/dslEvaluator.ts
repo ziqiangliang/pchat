@@ -442,6 +442,17 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
     step.connect?.forEach((edge) => {
       if (!edge.from || !edge.to) return;
 
+      const removedEndpoint = [edge.from, edge.to].find((nodeId) => step.remove?.includes(nodeId));
+      if (removedEndpoint) {
+        issues.push(issue(
+          'error',
+          'semantic',
+          'CONNECT_THEN_REMOVE',
+          `本步 connect 使用了节点 "${removedEndpoint}"，随后又在 remove 中删除；请将删除延后到后续步骤`,
+          { stepIndex, path: `steps[${stepIndex}].connect` }
+        ));
+      }
+
       if (!knownNodes.has(edge.from)) {
         issues.push(issue(
           'error',

@@ -1,4 +1,4 @@
-import React, { useMemo, memo, useCallback } from 'react';
+import React, { useMemo, memo, useCallback, useEffect, useRef } from 'react';
 import { Node, Edge, Position, DSL, AnimationType, TimelineEvent, NODE_STYLES } from '../types';
 import {
   CANVAS_WIDTH,
@@ -17,6 +17,9 @@ import {
 } from '../utils/nodeLabelMetrics';
 import { layoutOptimizer, buildNodeVisibility } from '../engines/layoutOptimizer';
 import { useCanvasGesture } from '../hooks/useCanvasGesture';
+
+/** 低于该缩放比例时进入聚焦态 */
+const FOCUS_SCALE_THRESHOLD = 0.72;
 
 interface GraphCanvasProps {
   dsl: DSL | null;
@@ -53,6 +56,8 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
 }) => {
   const {
     viewport,
+    fitScale,
+    viewSize,
     containerRef,
     handleWheel,
     handleTouchStart,
@@ -60,8 +65,14 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     handleTouchEnd,
     zoomIn,
     zoomOut,
-    resetViewport
+    resetViewport,
+    focusContent
   } = useCanvasGesture(CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  // 缩放低于阈值时进入聚焦态，只强调当前步骤的元素
+  const focusMode = viewport.scale < FOCUS_SCALE_THRESHOLD;
+  // 手机端铺满比例本来就小，此时用镜头跟随把当前步骤放大到可读
+  const cameraEnabled = fitScale < FOCUS_SCALE_THRESHOLD;
 
   const nodesKey = useMemo(() => {
     if (!nodes || nodes.size === 0) return '';
@@ -163,7 +174,9 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const stroke = customStyle.border || (isHighlighted ? '#FF8A65' : style.stroke);
     const strokeWidth = isHighlighted ? 3.5 : style.strokeWidth;
     const baseOpacity = customStyle.opacity ?? 1;
-    const opacity = isVisible ? baseOpacity : 0;
+    // 缩得太小时进入聚焦态：非当前步骤的节点降到 18%，保证文字可读
+    const dimmed = focusMode && !isHighlighted && !animation;
+    const opacity = isVisible ? baseOpacity * (dimmed ? 0.18 : 1) : 0;
 
     return (
       <g
@@ -229,7 +242,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
         </text>
       </g>
     );
-  }, [highlightedNodes, nodeAnimations]);
+  }, [highlightedNodes, nodeAnimations, focusMode]);
 
   const renderTimelineEvent = useCallback((event: TimelineEvent) => {
     if (!event || !event.from || !event.to) return null;
@@ -402,6 +415,79 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     return placements;
   }, [safeEdges, safeVisibleEdgeIds, positions, visibleNodeBounds]);
 
+  // 镜头跟随：每进入新步骤，把该步的元素抬到视野中央并放大到可读比例
+  const focusedRef = useRef<{
+    step: number; cx: number; cy: number; w: number; h: number; vw: number; vh: number;
+  } | null>(null);
+  useEffect(() => {
+    focusedRef.current = null;
+  }, [dsl]);
+
+  useEffect(() => {
+    if (!cameraEnabled || !dsl || currentStep < 0) return;
+
+    const stepDef = dsl.steps?.[currentStep];
+    const ids = new Set<string>(highlightedNodes);
+    stepDef?.add?.forEach(node => {
+      if (node?.id) ids.add(node.id);
+    });
+    const animateTarget = stepDef?.animate?.target;
+    if (animateTarget) ids.add(animateTarget);
+
+    // 只连边、只高亮边的步骤，跟到这条边的两端
+    if (ids.size === 0) {
+      stepDef?.connect?.forEach(edge => {
+        if (edge?.from) ids.add(edge.from);
+        if (edge?.to) ids.add(edge.to);
+      });
+    }
+    // 纯删除类步骤没有目标节点，退回看当前全图
+    if (ids.size === 0) {
+      visibleNodeIds.forEach(id => ids.add(id));
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    ids.forEach(id => {
+      const pos = positions.get(id);
+      if (!pos) return;
+      minX = Math.min(minX, pos.x);
+      minY = Math.min(minY, pos.y);
+      maxX = Math.max(maxX, pos.x);
+      maxY = Math.max(maxY, pos.y);
+    });
+    if (!Number.isFinite(minX)) return;
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const w = maxX - minX;
+    const h = maxY - minY;
+
+    // 布局可能在本步内继续变化（流式补充节点）或容器尺寸变化，范围变了就重新跟一次
+    const prev = focusedRef.current;
+    if (prev && prev.step === currentStep
+      && Math.abs(prev.cx - cx) < 24 && Math.abs(prev.cy - cy) < 24
+      && Math.abs(prev.w - w) < 24 && Math.abs(prev.h - h) < 24
+      && Math.abs(prev.vw - viewSize.width) < 24 && Math.abs(prev.vh - viewSize.height) < 24) {
+      return;
+    }
+
+    if (focusContent(cx, cy, w, h)) {
+      focusedRef.current = {
+        step: currentStep, cx, cy, w, h,
+        vw: viewSize.width, vh: viewSize.height
+      };
+    }
+  }, [cameraEnabled, dsl, currentStep, highlightedNodes, visibleNodeIds, positions, viewSize, focusContent]);
+
+  /** 重置回全图，并让镜头在下一轮步骤变化时重新跟上 */
+  const handleResetViewport = useCallback(() => {
+    focusedRef.current = null;
+    resetViewport();
+  }, [resetViewport]);
+
   const svgTransform = `translate(${viewport.offsetX}, ${viewport.offsetY}) scale(${viewport.scale})`;
 
   const hasSteps = dsl && dsl.steps && dsl.steps.length > 0;
@@ -426,7 +512,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
         <button onClick={zoomIn} className="canvas-control-btn" title="放大">
           +
         </button>
-        <button onClick={resetViewport} className="canvas-control-btn" title="重置">
+        <button onClick={handleResetViewport} className="canvas-control-btn" title="重置">
           ⟲
         </button>
       </div>

@@ -67,11 +67,12 @@ export function buildRepairPrompt(issues: string[]): string {
 }
 
 export function formatEvalIssuesForRetry(
-  issues: Array<{ severity: string; code: string; message: string; stepIndex?: number }>
+  issues: Array<{ severity: string; code: string; message: string; stepIndex?: number }>,
+  limit = 8
 ): string[] {
   return issues
     .filter((item) => item.severity === 'error' || item.severity === 'warning')
-    .slice(0, 8)
+    .slice(0, limit)
     .map((item) => {
       const at = item.stepIndex !== undefined ? ` (step ${item.stepIndex + 1})` : '';
       return `[${item.code}]${at} ${item.message}`;
