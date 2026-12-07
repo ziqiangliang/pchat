@@ -33,6 +33,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   const [currentElapsed, setCurrentElapsed] = useState(0);
   const [copiedMessageId, setCopiedMessageId] = useState<number | null>(null);
   const [expandedJsonIds, setExpandedJsonIds] = useState<Set<number>>(new Set());
+  const [mobileExpanded, setMobileExpanded] = useState(false);
   const historyEndRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -129,7 +130,25 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   const isEmpty = safeChatHistory.length === 0 && !isLoading;
 
   return (
-    <div className="chat-panel">
+    <>
+      {mobileExpanded && (
+        <div className="chat-drawer-backdrop" onClick={() => setMobileExpanded(false)} />
+      )}
+
+      <div className={`chat-panel ${mobileExpanded ? 'mobile-expanded' : ''} ${isEmpty ? 'chat-panel--empty' : ''}`}>
+
+      <button
+        type="button"
+        className="chat-drawer-handle"
+        onClick={() => setMobileExpanded(prev => !prev)}
+        aria-label={mobileExpanded ? t('chat.title') : t('chat.title')}
+      >
+        <span className="chat-drawer-bar" />
+        <span className="chat-drawer-label">
+          {mobileExpanded ? '收起对话' : `对话${safeChatHistory.length > 0 ? ` · ${safeChatHistory.length}` : ''}`}
+        </span>
+      </button>
+
       <div className="chat-header">
         <div className="chat-header-title">
           <div className="chat-header-icon">💬</div>
@@ -263,7 +282,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           <div className="chat-input-hint">{t('chat.inputHint')}</div>
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 };
 

@@ -7,11 +7,12 @@ import { GraphCanvas } from './components/GraphCanvas';
 import { ChatInterface } from './components/ChatInterface';
 import { PlaybackControls } from './components/PlaybackControls';
 import { DraggablePlaybackControls } from './components/DraggablePlaybackControls';
-import { MobileBallControl } from './components/MobileBallControl';
+import { MobileStepBar } from './components/MobileStepBar';
 import { ttsService } from './services/ttsService';
 import { ttsManager } from './services/ttsManager';
 import { safeParseDSL, extractStreamingSteps } from './utils/jsonParser';
-import { postProcessDSL } from './utils/dslPostProcessor';
+import { postProcessDSL, buildRepairPrompt, formatEvalIssuesForRetry } from './utils/dslPostProcessor';
+import { evaluateDSLObject } from './evaluator/dslEvaluator';
 import { useGraphControls } from './hooks/useGraphControls';
 import { buildDSLSystemPrompt } from './config/prompts';
 import { DEFAULT_PROMPT_TUNE_PARAMS, DEFAULT_POST_PROCESS_CONFIG } from './config/promptTune';
@@ -23,6 +24,10 @@ function applyDslPostProcess(dsl: DSL, question: string): DSL {
     question,
     maxSteps: DEFAULT_PROMPT_TUNE_PARAMS.maxSteps,
   }).dsl;
+}
+
+function getBlockingDSLIssues(dsl: DSL) {
+  return evaluateDSLObject(dsl).issues.filter(issue => issue.severity === 'error');
 }
 
 function App() {
@@ -132,6 +137,9 @@ function App() {
       return;
     }
 
+    const previousDsl = useStore.getState().dsl;
+    const previousStep = useStore.getState().currentStep;
+
     const newUserMessage: ChatMessage = {
       role: 'user',
       content: userInput,
@@ -145,7 +153,28 @@ function App() {
     setIsLoading(true);
     setIsStreaming(false);
 
-    try {
+    const messages = [
+      {
+        role: 'system',
+        content: buildDSLSystemPrompt(
+          DEFAULT_PROMPT_TUNE_PARAMS,
+          i18n.language === 'en' ? '\n必须用英文回答所有 text 字段的内容' : ''
+        )
+      },
+      ...(Array.isArray(chatHistory) ? chatHistory : []).map(msg => ({
+        role: msg.role,
+        content: msg.content
+      })),
+      {
+        role: 'user',
+        content: question
+      }
+    ];
+
+    const requestChatCompletion = async (
+      requestMessages: Array<{ role: string; content: string }>,
+      stream: boolean
+    ) => {
       const response = await fetch(`${LLM_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -154,31 +183,33 @@ function App() {
         },
         body: JSON.stringify({
           model: LLM_MODEL,
-          stream: true,
+          stream,
           thinking: LLM_THINKING,
-          messages: [
-            {
-              role: 'system',
-              content: buildDSLSystemPrompt(
-                DEFAULT_PROMPT_TUNE_PARAMS,
-                i18n.language === 'en' ? '\n必须用英文回答所有 text 字段的内容' : ''
-              )
-            },
-            ...(Array.isArray(chatHistory) ? chatHistory : []).map(msg => ({
-              role: msg.role,
-              content: msg.content
-            })),
-            {
-              role: 'user',
-              content: question
-            }
-          ]
+          messages: requestMessages
         })
       });
 
       if (!response.ok) {
         throw new Error(`API request failed: ${response.status}`);
       }
+
+      return response;
+    };
+
+    const restorePreviousGraph = () => {
+      stepPlayer.stop();
+      resetGraphState();
+
+      if (!previousDsl) return;
+
+      setDsl(previousDsl);
+      if (previousStep >= 0 && previousDsl.steps.length > 0) {
+        stepPlayer.jumpToStep(Math.min(previousStep, previousDsl.steps.length - 1));
+      }
+    };
+
+    try {
+      const response = await requestChatCompletion(messages, true);
 
       if (response.body) {
         const reader = response.body.getReader();
@@ -268,31 +299,83 @@ function App() {
         }
 
         if (actualContent) {
-          const finalResult = safeParseDSL(actualContent);
-          if (finalResult.success && finalResult.data) {
-            const processedDsl = applyDslPostProcess(finalResult.data, question);
-            setDsl(processedDsl);
+          const initialResult = safeParseDSL(actualContent);
+          if (!initialResult.success || !initialResult.data) {
+            restorePreviousGraph();
+            throw new Error(initialResult.error || 'DSL 解析失败');
+          }
 
-            const displayText = processedDsl.steps.map((s: any) => s.text).join('\n');
-            if (assistantMessageId) {
-              setChatHistory(prev => {
-                const updatedHistory = [...prev];
-                const assistantMsgIndex = updatedHistory.findIndex(
-                  msg => msg.role === 'assistant' && msg.timestamp.toString() === assistantMessageId
-                );
-                if (assistantMsgIndex !== -1) {
-                  updatedHistory[assistantMsgIndex] = {
-                    ...updatedHistory[assistantMsgIndex],
-                    displayContent: displayText
-                  };
-                }
-                return updatedHistory;
-              });
+          let processedDsl = initialResult.data;
+          let finalContent = actualContent;
+          let wasRepaired = false;
+
+          try {
+            processedDsl = applyDslPostProcess(processedDsl, question);
+            const blockingIssues = getBlockingDSLIssues(processedDsl);
+
+            if (blockingIssues.length > 0) {
+              const repairPrompt = buildRepairPrompt(
+                formatEvalIssuesForRetry(blockingIssues, blockingIssues.length)
+              );
+              const repairResponse = await requestChatCompletion([
+                ...messages,
+                { role: 'assistant', content: actualContent },
+                { role: 'user', content: repairPrompt }
+              ], false);
+              const repairData = await repairResponse.json();
+              const repairedContent = repairData.choices[0]?.message?.content;
+
+              if (typeof repairedContent !== 'string' || !repairedContent.trim()) {
+                throw new Error('DSL 修复响应为空');
+              }
+
+              const repairedResult = safeParseDSL(repairedContent);
+              if (!repairedResult.success || !repairedResult.data) {
+                throw new Error(repairedResult.error || '修复后的 DSL 解析失败');
+              }
+
+              const repairedDsl = applyDslPostProcess(repairedResult.data, question);
+              const repairedIssues = getBlockingDSLIssues(repairedDsl);
+              if (repairedIssues.length > 0) {
+                const details = repairedIssues.map(item => item.message).join('；');
+                throw new Error(`DSL 修复后仍有错误: ${details}`);
+              }
+
+              processedDsl = repairedDsl;
+              finalContent = repairedContent;
+              wasRepaired = true;
             }
+          } catch (error) {
+            restorePreviousGraph();
+            throw error;
+          }
 
+          setDsl(processedDsl);
+
+          const displayText = processedDsl.steps.map((s: any) => s.text).join('\n');
+          if (assistantMessageId) {
+            setChatHistory(prev => {
+              const updatedHistory = [...prev];
+              const assistantMsgIndex = updatedHistory.findIndex(
+                msg => msg.role === 'assistant' && msg.timestamp.toString() === assistantMessageId
+              );
+              if (assistantMsgIndex !== -1) {
+                updatedHistory[assistantMsgIndex] = {
+                  ...updatedHistory[assistantMsgIndex],
+                  content: finalContent,
+                  displayContent: displayText
+                };
+              }
+              return updatedHistory;
+            });
+          }
+
+          const allSteps = processedDsl.steps;
+
+          if (wasRepaired) {
+            stepPlayer.startReplay(processedDsl);
+          } else {
             const currentPlayMode = useStore.getState().playMode;
-            const allSteps = processedDsl.steps;
-
             if (currentPlayMode === 'incremental' && allSteps.length > lastParsedStepsCount) {
               const remainingSteps = allSteps.slice(lastParsedStepsCount);
               stepPlayer.addStepsToQueue(remainingSteps as Step[]);
@@ -319,7 +402,7 @@ function App() {
       setIsStreaming(false);
       setLoadingStartTime(null);
     }
-  }, [userInput, isLoading, chatHistory, setDsl, setChatHistory, setUserInput, setIsLoading, setIsStreaming, setLoadingStartTime, stepPlayer]);
+  }, [userInput, isLoading, chatHistory, setDsl, setChatHistory, setUserInput, setIsLoading, setIsStreaming, setLoadingStartTime, resetGraphState, stepPlayer]);
 
   const handleKeyPress = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -341,7 +424,7 @@ function App() {
   };
 
   return (
-    <div className={`app ${isDarkMode ? 'dark' : ''}`}>
+    <div className={`app ${isDarkMode ? 'dark' : ''} ${!dsl && !isLoading ? 'app-empty' : ''}`}>
       <header className="header">
         <div className="header-left">
           <button
@@ -458,31 +541,35 @@ function App() {
             />
 
             {(dsl || isLoading) && dsl && dsl.steps && dsl.steps.length > 0 && (
-              <>
-                <DraggablePlaybackControls>
-                  <PlaybackControls
-                    totalSteps={dsl.steps.length}
-                    currentStep={currentStep}
-                    onJumpToStep={handleJumpToStep}
-                    onPrevStep={handlePrevStep}
-                    onNextStep={handleNextStep}
-                    currentText={displayText}
-                  />
-                </DraggablePlaybackControls>
-                <MobileBallControl
-                  onPlay={handlePlay}
-                  onPause={handlePause}
-                  onPrev={handlePrevStep}
-                  onNext={handleNextStep}
-                  onVolumeChange={handleVolumeChange}
-                  onReplay={handleReplay}
-                  isPlaying={!isPaused}
-                  volume={ttsEnabled ? 1 : 0}
+              <DraggablePlaybackControls>
+                <PlaybackControls
+                  totalSteps={dsl.steps.length}
+                  currentStep={currentStep}
+                  onJumpToStep={handleJumpToStep}
+                  onPrevStep={handlePrevStep}
+                  onNextStep={handleNextStep}
+                  currentText={displayText}
                 />
-              </>
+              </DraggablePlaybackControls>
             )}
           </div>
         </div>
+
+        {dsl && dsl.steps && dsl.steps.length > 0 && (
+          <MobileStepBar
+            totalSteps={dsl.steps.length}
+            currentStep={currentStep}
+            isPlaying={!isPaused}
+            muted={!ttsEnabled}
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onPrev={handlePrevStep}
+            onNext={handleNextStep}
+            onJumpToStep={handleJumpToStep}
+            onReplay={handleReplay}
+            onToggleMute={() => handleVolumeChange(ttsEnabled ? 0 : 1)}
+          />
+        )}
 
         <ChatInterface
           chatHistory={chatHistory}

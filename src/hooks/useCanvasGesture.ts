@@ -14,6 +14,10 @@ interface CanvasSize {
 interface UseCanvasGestureReturn {
   viewport: ViewportState;
   canvasSize: CanvasSize;
+  /** 宽度优先铺满时的比例，小于 1 说明画布被缩小了 */
+  fitScale: number;
+  /** 画布容器的实际尺寸，容器变化时需要重新对焦 */
+  viewSize: { width: number; height: number };
   containerRef: React.RefObject<HTMLDivElement>;
   handleWheel: (e: React.WheelEvent) => void;
   handleTouchStart: (e: React.TouchEvent) => void;
@@ -22,11 +26,27 @@ interface UseCanvasGestureReturn {
   resetViewport: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
+  /** 把画布坐标系中的一块区域抬到视野中央，返回是否成功落位 */
+  focusContent: (cx: number, cy: number, boxWidth: number, boxHeight: number) => boolean;
 }
 
-const MIN_SCALE = 0.5;
-const MAX_SCALE = 3;
+const MIN_SCALE = 0.6;
+const MAX_SCALE = 2.5;
 const ZOOM_STEP = 0.1;
+/** 双指松开后吸附到的档位 */
+const SNAP_SCALES = [0.6, 1, 1.8, 2.5];
+/** 平移边界外允许的惯性余量 */
+const OVERSCROLL = 32;
+/** 镜头跟随的缩放边界与过渡时长 */
+const FOCUS_MIN_SCALE = 0.6;
+const FOCUS_MAX_SCALE = 1.3;
+const CAMERA_MS = 420;
+/** 底部字幕与悬浮控件占用的高度，镜头居中时避开 */
+const BOTTOM_RESERVED = 76;
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_DISTANCE = 24;
+const TAP_DISTANCE = 8;
+const DOUBLE_TAP_SCALE = 1.8;
 
 export function useCanvasGesture(
   baseWidth: number = 800,
@@ -43,63 +63,147 @@ export function useCanvasGesture(
     height: baseHeight
   });
 
+  const [fitScale, setFitScale] = useState(1);
+  const [viewSize, setViewSize] = useState({ width: 0, height: 0 });
+
   const containerRef = useRef<HTMLDivElement>(null);
-  const touchStartRef = useRef<{ x: number; y: number; scale: number } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastTouchDistanceRef = useRef<number>(0);
   const initialViewportRef = useRef<ViewportState | null>(null);
+  const movedRef = useRef(false);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  /** 用户是否手动调整过视图；调整过就不再自动适配、也不再跟随镜头 */
+  const adjustedRef = useRef(false);
+  /** 镜头已经主动定位过，容器尺寸变化时不要把它重置回铺满状态 */
+  const cameraActiveRef = useRef(false);
+  const cameraFrameRef = useRef<number | null>(null);
+  /** 补间起点需要拿到最新的 viewport，避免闭包里的旧值 */
+  const viewportRef = useRef<ViewportState>(viewport);
+  viewportRef.current = viewport;
+
+  /** 停掉正在跑的镜头补间 */
+  const stopCameraAnimation = useCallback(() => {
+    if (cameraFrameRef.current !== null) {
+      cancelAnimationFrame(cameraFrameRef.current);
+      cameraFrameRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopCameraAnimation, [stopCameraAnimation]);
+
+  /** 补间到目标视图，让镜头是"移过去"而不是瞬移 */
+  const animateTo = useCallback((target: ViewportState) => {
+    stopCameraAnimation();
+    const from = viewportRef.current;
+    const start = performance.now();
+
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / CAMERA_MS);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setViewport({
+        scale: from.scale + (target.scale - from.scale) * eased,
+        offsetX: from.offsetX + (target.offsetX - from.offsetX) * eased,
+        offsetY: from.offsetY + (target.offsetY - from.offsetY) * eased
+      });
+      cameraFrameRef.current = t < 1 ? requestAnimationFrame(tick) : null;
+    };
+
+    cameraFrameRef.current = requestAnimationFrame(tick);
+  }, [stopCameraAnimation]);
+
+  /** 限制平移范围：内容比视口大时贴边，比视口小时以居中为基准小幅摆动 */
+  const clampOffsets = useCallback((state: ViewportState): ViewportState => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const viewW = rect && rect.width > 0 ? rect.width : baseWidth;
+    const viewH = rect && rect.height > 0 ? rect.height : baseHeight;
+
+    const bounds = (view: number, content: number) => {
+      if (content >= view) {
+        return { min: view - content - OVERSCROLL, max: OVERSCROLL };
+      }
+      const centered = (view - content) / 2;
+      return { min: centered - OVERSCROLL, max: centered + OVERSCROLL };
+    };
+
+    const bx = bounds(viewW, baseWidth * state.scale);
+    const by = bounds(viewH, baseHeight * state.scale);
+
+    return {
+      scale: state.scale,
+      offsetX: Math.max(bx.min, Math.min(state.offsetX, bx.max)),
+      offsetY: Math.max(by.min, Math.min(state.offsetY, by.max))
+    };
+  }, [baseWidth, baseHeight]);
+
+  /** 以某个容器内坐标为中心缩放 */
+  const scaleAround = useCallback((
+    targetScale: number,
+    anchorX: number,
+    anchorY: number,
+    from: ViewportState
+  ): ViewportState => {
+    const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, targetScale));
+    const ratio = scale / from.scale;
+    return clampOffsets({
+      scale,
+      offsetX: anchorX - (anchorX - from.offsetX) * ratio,
+      offsetY: anchorY - (anchorY - from.offsetY) * ratio
+    });
+  }, [clampOffsets]);
 
   useEffect(() => {
     const updateSize = () => {
-      if (containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        const containerWidth = rect.width;
-        const containerHeight = rect.height - 100;
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
 
-        const scaleX = containerWidth / baseWidth;
-        const scaleY = containerHeight / baseHeight;
-        const fitScale = Math.min(scaleX, scaleY, 1);
+      setCanvasSize({ width: baseWidth, height: baseHeight });
 
-        setCanvasSize({
-          width: baseWidth,
-          height: baseHeight
+      // 宽度优先适配：不再从可用高度里扣固定像素
+      const nextFit = Math.min(rect.width / baseWidth, 1);
+      setFitScale(nextFit);
+      setViewSize({ width: rect.width, height: rect.height });
+
+      // 镜头已经定位过就不要抢回来
+      if (!adjustedRef.current && !cameraActiveRef.current) {
+        // 内容在容器内居中
+        setViewport({
+          scale: nextFit,
+          offsetX: (rect.width - baseWidth * nextFit) / 2,
+          offsetY: (rect.height - baseHeight * nextFit) / 2
         });
-
-        if (viewport.scale === 1) {
-          setViewport(prev => ({
-            ...prev,
-            scale: fitScale
-          }));
-        }
       }
     };
 
     updateSize();
     window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
+
+    // 画布首次出现（例如生成完成后）容器尺寸会从 0 变成实际值，需要重新适配
+    const observer = new ResizeObserver(updateSize);
+    if (containerRef.current) observer.observe(containerRef.current);
+
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      observer.disconnect();
+    };
   }, [baseWidth, baseHeight]);
 
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
-    
-    const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP;
-    const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, viewport.scale + delta));
 
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
 
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-
-    const scaleRatio = newScale / viewport.scale;
-    const newOffsetX = mouseX - (mouseX - viewport.offsetX) * scaleRatio;
-    const newOffsetY = mouseY - (mouseY - viewport.offsetY) * scaleRatio;
-
-    setViewport({
-      scale: newScale,
-      offsetX: newOffsetX,
-      offsetY: newOffsetY
-    });
-  }, [viewport]);
+    stopCameraAnimation();
+    adjustedRef.current = true;
+    const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP;
+    setViewport(prev => scaleAround(
+      prev.scale + delta,
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+      prev
+    ));
+  }, [scaleAround, stopCameraAnimation]);
 
   const getTouchDistance = (touches: React.TouchList): number => {
     if (touches.length < 2) return 0;
@@ -119,84 +223,173 @@ export function useCanvasGesture(
   };
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
+    stopCameraAnimation();
     if (e.touches.length === 1) {
-      touchStartRef.current = {
-        x: e.touches[0].clientX,
-        y: e.touches[0].clientY,
-        scale: viewport.scale
-      };
+      const x = e.touches[0].clientX;
+      const y = e.touches[0].clientY;
+      const now = Date.now();
+      const last = lastTapRef.current;
+
+      // 双击：在 1x 与 1.8x 之间切换，以点击位置为锚点
+      if (last && now - last.time < DOUBLE_TAP_MS
+        && Math.abs(x - last.x) < DOUBLE_TAP_DISTANCE
+        && Math.abs(y - last.y) < DOUBLE_TAP_DISTANCE) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (rect) {
+          adjustedRef.current = true;
+          setViewport(prev => {
+            const target = prev.scale > 1.2 ? 1 : DOUBLE_TAP_SCALE;
+            return scaleAround(target, x - rect.left, y - rect.top, prev);
+          });
+        }
+        lastTapRef.current = null;
+        return;
+      }
+
+      lastTapRef.current = { time: now, x, y };
+      touchStartRef.current = { x, y };
+      movedRef.current = false;
       initialViewportRef.current = { ...viewport };
     } else if (e.touches.length === 2) {
       lastTouchDistanceRef.current = getTouchDistance(e.touches);
       initialViewportRef.current = { ...viewport };
+      lastTapRef.current = null;
     }
-  }, [viewport]);
+  }, [viewport, scaleAround, stopCameraAnimation]);
 
   const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    e.preventDefault();
-
     if (e.touches.length === 1 && touchStartRef.current && initialViewportRef.current) {
       const dx = e.touches[0].clientX - touchStartRef.current.x;
       const dy = e.touches[0].clientY - touchStartRef.current.y;
 
-      setViewport({
-        ...initialViewportRef.current,
-        offsetX: initialViewportRef.current.offsetX + dx,
-        offsetY: initialViewportRef.current.offsetY + dy
-      });
+      if (Math.abs(dx) > TAP_DISTANCE || Math.abs(dy) > TAP_DISTANCE) {
+        movedRef.current = true;
+      }
+      if (!movedRef.current) return;
+
+      adjustedRef.current = true;
+      const base = initialViewportRef.current;
+      setViewport(clampOffsets({
+        scale: base.scale,
+        offsetX: base.offsetX + dx,
+        offsetY: base.offsetY + dy
+      }));
     } else if (e.touches.length === 2 && initialViewportRef.current) {
       const currentDistance = getTouchDistance(e.touches);
       if (lastTouchDistanceRef.current > 0) {
-        const scaleDelta = currentDistance / lastTouchDistanceRef.current;
-        const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, initialViewportRef.current.scale * scaleDelta));
-
         const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          const center = getTouchCenter(e.touches);
-          const centerX = center.x - rect.left;
-          const centerY = center.y - rect.top;
+        if (!rect) return;
 
-          const scaleRatio = newScale / initialViewportRef.current.scale;
-          const newOffsetX = centerX - (centerX - initialViewportRef.current.offsetX) * scaleRatio;
-          const newOffsetY = centerY - (centerY - initialViewportRef.current.offsetY) * scaleRatio;
-
-          setViewport({
-            scale: newScale,
-            offsetX: newOffsetX,
-            offsetY: newOffsetY
-          });
-        }
+        adjustedRef.current = true;
+        const center = getTouchCenter(e.touches);
+        const scaleDelta = currentDistance / lastTouchDistanceRef.current;
+        setViewport(scaleAround(
+          initialViewportRef.current.scale * scaleDelta,
+          center.x - rect.left,
+          center.y - rect.top,
+          initialViewportRef.current
+        ));
       }
     }
-  }, []);
+  }, [clampOffsets, scaleAround]);
 
   const handleTouchEnd = useCallback(() => {
+    const wasPinching = lastTouchDistanceRef.current > 0;
     touchStartRef.current = null;
     lastTouchDistanceRef.current = 0;
     initialViewportRef.current = null;
-  }, []);
+
+    // 双指结束后吸附到最近的档位
+    if (wasPinching) {
+      setViewport(prev => {
+        const snapped = SNAP_SCALES.reduce((best, candidate) =>
+          Math.abs(candidate - prev.scale) < Math.abs(best - prev.scale) ? candidate : best
+        , SNAP_SCALES[0]);
+
+        if (Math.abs(snapped - prev.scale) < 0.02) return prev;
+
+        const rect = containerRef.current?.getBoundingClientRect();
+        const anchorX = rect ? rect.width / 2 : 0;
+        const anchorY = rect ? rect.height / 2 : 0;
+        return scaleAround(snapped, anchorX, anchorY, prev);
+      });
+    }
+  }, [scaleAround]);
+
+  /**
+   * 镜头跟随：把画布坐标系中以 (cx, cy) 为中心、尺寸为 boxWidth×boxHeight 的区域
+   * 抬到视野中央，并按区域大小选一个文字可读的比例。
+   */
+  const focusContent = useCallback((
+    cx: number,
+    cy: number,
+    boxWidth: number,
+    boxHeight: number
+  ): boolean => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return false;
+    // 用户手动调过视图就不再抢镜头
+    if (adjustedRef.current) return false;
+
+    // 底部字幕会盖住画布，居中时按去掉字幕后的可用高度算
+    const usableH = Math.max(160, rect.height - BOTTOM_RESERVED);
+    const raw = Math.min(
+      (rect.width - 56) / (boxWidth + 120),
+      (usableH - 56) / (boxHeight + 120),
+      FOCUS_MAX_SCALE
+    );
+    const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.max(FOCUS_MIN_SCALE, raw)));
+
+    cameraActiveRef.current = true;
+    animateTo(clampOffsets({
+      scale,
+      offsetX: rect.width / 2 - cx * scale,
+      offsetY: usableH / 2 + 8 - cy * scale
+    }));
+
+    return true;
+  }, [clampOffsets, animateTo]);
 
   const resetViewport = useCallback(() => {
-    setViewport({ scale: 1, offsetX: 0, offsetY: 0 });
-  }, []);
+    adjustedRef.current = false;
+    cameraActiveRef.current = false;
+    stopCameraAnimation();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) {
+      setViewport({ scale: 1, offsetX: 0, offsetY: 0 });
+      return;
+    }
+    const nextFit = Math.min(rect.width / baseWidth, 1);
+    setViewport({
+      scale: nextFit,
+      offsetX: (rect.width - baseWidth * nextFit) / 2,
+      offsetY: (rect.height - baseHeight * nextFit) / 2
+    });
+  }, [baseWidth, baseHeight, stopCameraAnimation]);
 
   const zoomIn = useCallback(() => {
-    setViewport(prev => ({
-      ...prev,
-      scale: Math.min(MAX_SCALE, prev.scale + ZOOM_STEP)
-    }));
-  }, []);
+    stopCameraAnimation();
+    adjustedRef.current = true;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const anchorX = rect ? rect.width / 2 : 0;
+    const anchorY = rect ? rect.height / 2 : 0;
+    setViewport(prev => scaleAround(prev.scale + ZOOM_STEP, anchorX, anchorY, prev));
+  }, [scaleAround, stopCameraAnimation]);
 
   const zoomOut = useCallback(() => {
-    setViewport(prev => ({
-      ...prev,
-      scale: Math.max(MIN_SCALE, prev.scale - ZOOM_STEP)
-    }));
-  }, []);
+    stopCameraAnimation();
+    adjustedRef.current = true;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const anchorX = rect ? rect.width / 2 : 0;
+    const anchorY = rect ? rect.height / 2 : 0;
+    setViewport(prev => scaleAround(prev.scale - ZOOM_STEP, anchorX, anchorY, prev));
+  }, [scaleAround, stopCameraAnimation]);
 
   return {
     viewport,
     canvasSize,
+    fitScale,
+    viewSize,
     containerRef,
     handleWheel,
     handleTouchStart,
@@ -204,6 +397,7 @@ export function useCanvasGesture(
     handleTouchEnd,
     resetViewport,
     zoomIn,
-    zoomOut
+    zoomOut,
+    focusContent
   };
 }
