@@ -49,6 +49,8 @@
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out-back: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --node-anim-duration: 480ms;
 }
 
 body {
@@ -1656,6 +1658,79 @@ body::after {
 @keyframes slideUp {
   from { transform: translateY(20px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
+}
+
+/* ==================== 画布图形：入场与强调 ==================== */
+
+/* CSS transform 默认以画布左上角为原点，不修正的话节点会"从角落里飞进来" */
+.node-group {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.node-group.anim-fade {
+  animation: nodeFadeIn var(--node-anim-duration) var(--ease-out-expo) both;
+}
+
+.node-group.anim-scale {
+  animation: nodeScaleIn var(--node-anim-duration) var(--ease-out-back) both;
+}
+
+.node-group.anim-move,
+.node-group.anim-draw {
+  animation: nodeMoveIn var(--node-anim-duration) var(--ease-out-expo) both;
+}
+
+.node-shape {
+  filter: drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1));
+  transition: opacity 0.3s ease, filter 0.3s ease;
+}
+
+.node-group.is-highlighted .node-shape {
+  animation: nodePulse 2.2s ease-in-out infinite;
+}
+
+@keyframes nodeFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes nodeScaleIn {
+  0% { opacity: 0; transform: scale(0.74); }
+  60% { opacity: 1; transform: scale(1.05); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes nodeMoveIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes nodePulse {
+  0%, 100% { filter: drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1)); }
+  50% { filter: drop-shadow(0 0 12px rgba(255, 107, 74, 0.55)); }
+}
+
+.edge-path {
+  transition: opacity 0.3s ease, filter 0.3s ease;
+}
+
+.edge-path.is-highlighted {
+  filter: drop-shadow(0 0 6px rgba(255, 107, 74, 0.45));
+}
+
+/* 笔迹生长：pathLength=1 时整条线是 1 份虚线，offset 从 1 推到 0 即为"描线" */
+.edge-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation-name: edgeDraw;
+  animation-timing-function: var(--ease-out-expo);
+  animation-fill-mode: forwards;
+}
+
+@keyframes edgeDraw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
 }
 
 @media (max-width: 1024px) {

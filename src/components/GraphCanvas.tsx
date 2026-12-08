@@ -1,16 +1,18 @@
-import React, { useMemo, memo, useCallback, useEffect, useRef } from 'react';
+import React, { useMemo, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Node, Edge, Position, DSL, AnimationType, TimelineEvent, NODE_STYLES } from '../types';
 import {
   CANVAS_WIDTH,
   CANVAS_HEIGHT,
-  NODE_ANIMATION_DURATION,
+  NODE_LINE_HEIGHT_RATIO,
   ANNOTATION_OFFSET,
   DEFAULT_NODE_RADIUS
 } from '../config';
 import {
   getNodeBox,
   getNodeLabelBounds,
+  getCurveControlPoint,
   placeEdgeLabel,
+  wrapLabel,
   EDGE_LABEL_Y_OFFSET,
   type LabelBounds,
   type EdgeLabelPlacement as Placement
@@ -20,6 +22,70 @@ import { useCanvasGesture } from '../hooks/useCanvasGesture';
 
 /** 低于该缩放比例时进入聚焦态 */
 const FOCUS_SCALE_THRESHOLD = 0.72;
+/** 桌面端镜头跟随只对"小范围"的步骤生效，整图讲解保持全景 */
+const CAMERA_COVERAGE_LIMIT = 0.62;
+/** 边笔迹动画时长：按边长伸缩，短边快、长边慢 */
+const EDGE_DRAW_MIN_MS = 320;
+const EDGE_DRAW_MAX_MS = 720;
+
+interface AnimatedEdgePathProps {
+  d: string;
+  length: number;
+  stroke: string;
+  strokeWidth: number;
+  dashed: boolean;
+  visible: boolean;
+  highlighted: boolean;
+  drawKey: number;
+  hasArrow: boolean;
+}
+
+/**
+ * 边入场：用 stroke-dashoffset 把线"画"出来。
+ * 画完之前不挂箭头，避免箭头提前落在终点、线再追过去。
+ */
+const AnimatedEdgePath: React.FC<AnimatedEdgePathProps> = ({
+  d,
+  length,
+  stroke,
+  strokeWidth,
+  dashed,
+  visible,
+  highlighted,
+  drawKey,
+  hasArrow
+}) => {
+  const [settledKey, setSettledKey] = useState(0);
+  const drawing = drawKey > 0 && !dashed && settledKey !== drawKey;
+  const duration = Math.min(
+    EDGE_DRAW_MAX_MS,
+    Math.max(EDGE_DRAW_MIN_MS, Math.round(length * 1.2))
+  );
+
+  return (
+    <path
+      d={d}
+      pathLength={drawing ? 1 : undefined}
+      fill="none"
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      strokeDasharray={dashed ? '5,5' : undefined}
+      markerEnd={
+        hasArrow && !drawing
+          ? (highlighted ? 'url(#arrowhead-highlighted)' : 'url(#arrowhead)')
+          : undefined
+      }
+      opacity={visible ? 1 : 0}
+      className={[
+        'edge-path',
+        highlighted ? 'is-highlighted' : '',
+        drawing ? 'edge-draw' : ''
+      ].filter(Boolean).join(' ')}
+      style={drawing ? { animationDuration: `${duration}ms` } : undefined}
+      onAnimationEnd={() => setSettledKey(drawKey)}
+    />
+  );
+};
 
 interface GraphCanvasProps {
   dsl: DSL | null;
@@ -66,13 +132,12 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     zoomIn,
     zoomOut,
     resetViewport,
-    focusContent
+    focusContent,
+    fitToView
   } = useCanvasGesture(CANVAS_WIDTH, CANVAS_HEIGHT);
 
   // 缩放低于阈值时进入聚焦态，只强调当前步骤的元素
   const focusMode = viewport.scale < FOCUS_SCALE_THRESHOLD;
-  // 手机端铺满比例本来就小，此时用镜头跟随把当前步骤放大到可读
-  const cameraEnabled = fitScale < FOCUS_SCALE_THRESHOLD;
 
   const nodesKey = useMemo(() => {
     if (!nodes || nodes.size === 0) return '';
@@ -89,6 +154,10 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
 
   // 只有会同时出现在同一屏上的节点才需要互相避让
   const nodeVisibility = useMemo(() => buildNodeVisibility(dsl), [dsl]);
+
+  // 边笔迹动画：记录每条边已经画过几次，以及上一帧可见的边集合
+  const edgeDrawVersionsRef = useRef<Map<string, number>>(new Map());
+  const prevVisibleEdgeIdsRef = useRef<Set<string>>(new Set());
 
   const positions = useMemo(() => {
     const allNodes = nodes ? Array.from(nodes.values()) : [];
@@ -159,56 +228,50 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
 
     const label = node.label || '';
     const { width, height } = getNodeBox(node);
-    const radius = node.size?.radius || DEFAULT_NODE_RADIUS;
-
-    let animationStyle = {};
-    if (animation === 'fade') {
-      animationStyle = { animation: `fadeIn ${NODE_ANIMATION_DURATION}ms ease` };
-    } else if (animation === 'scale') {
-      animationStyle = { animation: `scaleIn ${NODE_ANIMATION_DURATION}ms ease` };
-    } else if (animation === 'move') {
-      animationStyle = { animation: `slideIn ${NODE_ANIMATION_DURATION}ms ease` };
-    }
+    // 圆形节点跟着文字撑开，避免 label 溢出圆外
+    const radius = Math.max(
+      node.size?.radius || DEFAULT_NODE_RADIUS,
+      width / 2,
+      height / 2
+    );
 
     const fill = customStyle.fill || style.fill;
     const stroke = customStyle.border || (isHighlighted ? '#FF8A65' : style.stroke);
-    const strokeWidth = isHighlighted ? 3.5 : style.strokeWidth;
+    const strokeWidth = isHighlighted ? 3 : style.strokeWidth;
     const baseOpacity = customStyle.opacity ?? 1;
-    // 缩得太小时进入聚焦态：非当前步骤的节点降到 18%，保证文字可读
-    const dimmed = focusMode && !isHighlighted && !animation;
+    // 缩得太小时进入聚焦态：只有本步真的有高亮目标时才压暗其余节点，
+    // 否则整张图都会变成灰蒙蒙的一片
+    const dimmed = focusMode && highlightedNodes.size > 0 && !isHighlighted && !animation;
     const opacity = isVisible ? baseOpacity * (dimmed ? 0.18 : 1) : 0;
 
+    const lines = wrapLabel(label, style.fontSize);
+    const lineHeight = style.fontSize * NODE_LINE_HEIGHT_RATIO;
+    // 与 getNodeLabelBounds 同口径：文字块中心 = pos.y + fontSize / 3
+    const centerY = pos.y + style.fontSize / 3;
+    const firstLineY = centerY - ((lines.length - 1) * lineHeight) / 2;
+
+    const className = [
+      'node-group',
+      animation ? `anim-${animation}` : '',
+      isHighlighted ? 'is-highlighted' : ''
+    ].filter(Boolean).join(' ');
+
+    const shapeProps = {
+      fill,
+      stroke,
+      strokeWidth,
+      opacity,
+      className: 'node-shape'
+    };
+
     return (
-      <g
-        key={node.id}
-        style={animationStyle}
-        className="node-group"
-      >
+      <g key={node.id} className={className}>
         {style.shape === 'circle' ? (
-          <circle
-            cx={pos.x}
-            cy={pos.y}
-            r={radius}
-            fill={fill}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            opacity={opacity}
-            style={{
-              filter: isHighlighted ? 'drop-shadow(0 4px 12px rgba(255, 138, 101, 0.5))' : 'drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1))',
-              transition: 'opacity 0.3s ease, filter 0.3s ease'
-            }}
-          />
+          <circle cx={pos.x} cy={pos.y} r={radius} {...shapeProps} />
         ) : style.shape === 'diamond' ? (
           <polygon
             points={`${pos.x},${pos.y - height/2} ${pos.x + width/2},${pos.y} ${pos.x},${pos.y + height/2} ${pos.x - width/2},${pos.y}`}
-            fill={fill}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            opacity={opacity}
-            style={{
-              filter: isHighlighted ? 'drop-shadow(0 4px 12px rgba(255, 138, 101, 0.5))' : 'drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1))',
-              transition: 'opacity 0.3s ease, filter 0.3s ease'
-            }}
+            {...shapeProps}
           />
         ) : (
           <rect
@@ -216,30 +279,33 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
             y={pos.y - height / 2}
             width={width}
             height={height}
-            rx={12}
-            fill={fill}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            opacity={opacity}
-            style={{
-              filter: isHighlighted ? 'drop-shadow(0 4px 12px rgba(255, 138, 101, 0.5))' : 'drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1))',
-              transition: 'opacity 0.3s ease, filter 0.3s ease'
-            }}
+            rx={Math.min(14, height / 2)}
+            {...shapeProps}
           />
         )}
 
-        <text
-          x={pos.x}
-          y={pos.y + style.fontSize / 3}
-          textAnchor="middle"
-          fontSize={style.fontSize}
-          fontWeight={isHighlighted ? 'bold' : style.fontWeight}
-          fill={customStyle.color || '#5D4037'}
-          opacity={opacity}
-          style={{ transition: 'opacity 0.3s ease' }}
-        >
-          {label}
-        </text>
+        {lines.length > 0 && (
+          <text
+            x={pos.x}
+            textAnchor="middle"
+            fontSize={style.fontSize}
+            fontWeight={isHighlighted ? 'bold' : style.fontWeight}
+            fill={customStyle.color || '#5D4037'}
+            opacity={opacity}
+            style={{ transition: 'opacity 0.3s ease' }}
+          >
+            {lines.map((line, index) => (
+              <tspan
+                key={index}
+                x={pos.x}
+                y={firstLineY + index * lineHeight}
+                dominantBaseline="central"
+              >
+                {line}
+              </tspan>
+            ))}
+          </text>
+        )}
       </g>
     );
   }, [highlightedNodes, nodeAnimations, focusMode]);
@@ -309,7 +375,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     );
   }, [positions, timelineAnimations]);
 
-  const renderEdge = useCallback((edge: Edge, isVisible: boolean, labelPlacement?: Placement) => {
+  const renderEdge = useCallback((edge: Edge, isVisible: boolean, drawKey: number, labelPlacement?: Placement) => {
     if (!edge || !edge.from || !edge.to) return null;
 
     const fromPos = positions.get(edge.from);
@@ -324,36 +390,29 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const strokeWidth = edgeStyle.width || (isHighlighted ? 3 : 2);
     const opacity = isVisible ? 1 : 0;
 
-    const midX = (fromPos.x + toPos.x) / 2;
-    const midY = (fromPos.y + toPos.y) / 2;
-
     let pathD = '';
     if (edge.type === 'curve') {
-      const ctrlX = midX + (toPos.y - fromPos.y) * 0.2;
-      const ctrlY = midY - (toPos.x - fromPos.x) * 0.2;
-      pathD = `M ${fromPos.x} ${fromPos.y} Q ${ctrlX} ${ctrlY} ${toPos.x} ${toPos.y}`;
+      const ctrl = getCurveControlPoint(fromPos, toPos);
+      pathD = `M ${fromPos.x} ${fromPos.y} Q ${ctrl.x} ${ctrl.y} ${toPos.x} ${toPos.y}`;
     } else {
       pathD = `M ${fromPos.x} ${fromPos.y} L ${toPos.x} ${toPos.y}`;
     }
 
-    const markerEnd = (edge.type === 'arrow' || edge.type === undefined) 
-      ? (isHighlighted ? 'url(#arrowhead-highlighted)' : 'url(#arrowhead)') 
-      : '';
+    const hasArrow = edge.type === 'arrow' || edge.type === undefined;
+    const length = Math.hypot(toPos.x - fromPos.x, toPos.y - fromPos.y);
 
     return (
       <g key={edgeKey} className="edge-group">
-        <path
+        <AnimatedEdgePath
           d={pathD}
-          fill="none"
+          length={length}
           stroke={stroke}
           strokeWidth={strokeWidth}
-          strokeDasharray={edgeStyle.dashed ? '5,5' : 'none'}
-          markerEnd={markerEnd}
-          opacity={opacity}
-          style={{
-            filter: isHighlighted ? 'drop-shadow(0 2px 6px rgba(255, 138, 101, 0.4))' : 'none',
-            transition: 'opacity 0.3s ease, filter 0.3s ease'
-          }}
+          dashed={edgeStyle.dashed === true}
+          visible={isVisible}
+          highlighted={isHighlighted}
+          drawKey={drawKey}
+          hasArrow={hasArrow}
         />
         {edge.label && labelPlacement && (
           <text
@@ -364,6 +423,10 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
             fill={stroke}
             fontWeight="500"
             opacity={opacity}
+            paintOrder="stroke"
+            stroke="#FFFFFF"
+            strokeWidth={4}
+            strokeLinejoin="round"
             style={{ transition: 'opacity 0.3s ease' }}
           >
             {edge.label}
@@ -405,7 +468,7 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
       const toPos = positions.get(edge.to);
       if (!fromPos || !toPos) return;
 
-      const placement = placeEdgeLabel(edge.label, fromPos, toPos, obstacles);
+      const placement = placeEdgeLabel(edge.label, fromPos, toPos, obstacles, undefined, undefined, edge.type);
       if (!placement) return;
 
       obstacles.push(placement.bounds);
@@ -415,16 +478,36 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     return placements;
   }, [safeEdges, safeVisibleEdgeIds, positions, visibleNodeBounds]);
 
+  // 新出现的边分配一个递增的 drawKey，触发一次"笔迹生长"动画
+  const edgeDrawKeys = useMemo(() => {
+    const prev = prevVisibleEdgeIdsRef.current;
+    const versions = edgeDrawVersionsRef.current;
+    const result = new Map<string, number>();
+
+    safeVisibleEdgeIds.forEach((key) => {
+      if (!prev.has(key)) {
+        versions.set(key, (versions.get(key) ?? 0) + 1);
+      }
+      result.set(key, versions.get(key) ?? 0);
+    });
+
+    prevVisibleEdgeIdsRef.current = safeVisibleEdgeIds;
+    return result;
+  }, [safeVisibleEdgeIds]);
+
   // 镜头跟随：每进入新步骤，把该步的元素抬到视野中央并放大到可读比例
   const focusedRef = useRef<{
     step: number; cx: number; cy: number; w: number; h: number; vw: number; vh: number;
   } | null>(null);
+  /** 镜头当前是否停留在某个步骤的局部特写上 */
+  const focusedStepRef = useRef(false);
   useEffect(() => {
     focusedRef.current = null;
+    focusedStepRef.current = false;
   }, [dsl]);
 
   useEffect(() => {
-    if (!cameraEnabled || !dsl || currentStep < 0) return;
+    if (!dsl || currentStep < 0) return;
 
     const stepDef = dsl.steps?.[currentStep];
     const ids = new Set<string>(highlightedNodes);
@@ -453,10 +536,13 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     ids.forEach(id => {
       const pos = positions.get(id);
       if (!pos) return;
-      minX = Math.min(minX, pos.x);
-      minY = Math.min(minY, pos.y);
-      maxX = Math.max(maxX, pos.x);
-      maxY = Math.max(maxY, pos.y);
+      // 按节点盒子的实际占位算范围，否则镜头贴边时节点会被裁掉一半
+      const node = nodes.get(id);
+      const box = node ? getNodeBox(node) : { width: 0, height: 0 };
+      minX = Math.min(minX, pos.x - box.width / 2);
+      minY = Math.min(minY, pos.y - box.height / 2);
+      maxX = Math.max(maxX, pos.x + box.width / 2);
+      maxY = Math.max(maxY, pos.y + box.height / 2);
     });
     if (!Number.isFinite(minX)) return;
 
@@ -464,6 +550,20 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const cy = (minY + maxY) / 2;
     const w = maxX - minX;
     const h = maxY - minY;
+
+    // 手机端铺满比例本来就小，必须跟随；桌面端只跟"小范围"的步骤，整图讲解保持全景
+    const followRequired = fitScale < FOCUS_SCALE_THRESHOLD;
+    const stepIsSmall = w <= CANVAS_WIDTH * CAMERA_COVERAGE_LIMIT
+      && h <= CANVAS_HEIGHT * CAMERA_COVERAGE_LIMIT;
+    if (!followRequired && !stepIsSmall) {
+      // 这一步铺得很满：镜头回落全景，不要停在上一步的放大状态
+      if (focusedStepRef.current) {
+        focusedStepRef.current = false;
+        focusedRef.current = null;
+        fitToView();
+      }
+      return;
+    }
 
     // 布局可能在本步内继续变化（流式补充节点）或容器尺寸变化，范围变了就重新跟一次
     const prev = focusedRef.current;
@@ -475,12 +575,13 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     }
 
     if (focusContent(cx, cy, w, h)) {
+      focusedStepRef.current = true;
       focusedRef.current = {
         step: currentStep, cx, cy, w, h,
         vw: viewSize.width, vh: viewSize.height
       };
     }
-  }, [cameraEnabled, dsl, currentStep, highlightedNodes, visibleNodeIds, positions, viewSize, focusContent]);
+  }, [fitScale, dsl, currentStep, highlightedNodes, visibleNodeIds, positions, nodes, viewSize, focusContent, fitToView]);
 
   /** 重置回全图，并让镜头在下一轮步骤变化时重新跟上 */
   const handleResetViewport = useCallback(() => {
@@ -547,10 +648,27 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
           >
             <polygon points="0 0, 10 3.5, 0 7" fill="#FF8A65" />
           </marker>
+          <pattern id="canvas-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="#D9DDE6" />
+          </pattern>
         </defs>
 
         <g transform={svgTransform}>
-          {safeEdges.map(edge => renderEdge(edge, safeVisibleEdgeIds.has(`${edge.from}-${edge.to}`), edgeLabelPlacements.get(edge)))}
+          {/* 画布网格：跟着缩放一起放大，让"无限画布"有落笔的参照 */}
+          <rect
+            x={0}
+            y={0}
+            width={CANVAS_WIDTH}
+            height={CANVAS_HEIGHT}
+            fill="url(#canvas-dots)"
+            pointerEvents="none"
+          />
+          {safeEdges.map(edge => renderEdge(
+            edge,
+            safeVisibleEdgeIds.has(`${edge.from}-${edge.to}`),
+            edgeDrawKeys.get(`${edge.from}-${edge.to}`) ?? 0,
+            edgeLabelPlacements.get(edge)
+          ))}
           {activeTimelineEvents.map(event => renderTimelineEvent(event))}
           {safeNodes.map(node => {
             const pos = positions.get(node.id);

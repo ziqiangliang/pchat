@@ -298,6 +298,7 @@ interface VisibleEdge {
   to: string;
   label: string;
   key: string;
+  type?: EdgeType;
 }
 
 function checkVisibleEdgeLabels(
@@ -322,7 +323,10 @@ function checkVisibleEdgeLabels(
         edge.label,
         getNodePosition(fromNode),
         getNodePosition(toNode),
-        obstacles
+        obstacles,
+        undefined,
+        undefined,
+        edge.type
       );
       if (!placement) return null;
 
@@ -479,6 +483,7 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
           to: edge.to,
           label: edge.label,
           key: `${edge.from}->${edge.to}@${stepIndex}:${visibleEdges.length}`,
+          type: edge.type,
         });
       }
     });

@@ -12,7 +12,7 @@ import {
   NODE_CHAR_WIDTH_ENGLISH,
   DEFAULT_NODE_RADIUS,
 } from '../config/config';
-import { Node, NODE_STYLES, NodeType } from '../types';
+import { Node, NODE_STYLES, NodeType, EdgeType } from '../types';
 
 /** 与 GraphCanvas renderEdge 中边 label 样式一致 */
 export const EDGE_LABEL_FONT_SIZE = 12;
@@ -22,19 +22,63 @@ function isChineseChar(char: string): boolean {
   return /[\u4e00-\u9fa5]/.test(char);
 }
 
+function charWidth(char: string, fontSize: number): number {
+  return isChineseChar(char)
+    ? fontSize * NODE_CHAR_WIDTH_CHINESE
+    : fontSize * NODE_CHAR_WIDTH_ENGLISH;
+}
+
 export function calculateTextWidth(label: string, fontSize: number): number {
   if (!label) return 0;
 
   let textWidth = 0;
   for (const char of label) {
-    if (isChineseChar(char)) {
-      textWidth += fontSize * NODE_CHAR_WIDTH_CHINESE;
-    } else {
-      textWidth += fontSize * NODE_CHAR_WIDTH_ENGLISH;
-    }
+    textWidth += charWidth(char, fontSize);
   }
 
   return textWidth;
+}
+
+/**
+ * 按实际字符宽度把 label 折成多行。
+ * 渲染（GraphCanvas 的 tspan）与尺寸计算（getNodeBox）必须共用这一份折行结果，
+ * 否则盒子按多行算高、文字却画成一行，长 label 会溢出压住别的元素。
+ */
+export function wrapLabel(
+  label: string,
+  fontSize: number,
+  maxWidth: number = NODE_MAX_WIDTH - NODE_PADDING * 2
+): string[] {
+  const text = label ?? '';
+  if (!text) return [];
+
+  const lines: string[] = [];
+
+  text.split('\n').forEach((segment) => {
+    if (!segment) {
+      lines.push('');
+      return;
+    }
+
+    let current = '';
+    let currentWidth = 0;
+
+    for (const char of segment) {
+      const width = charWidth(char, fontSize);
+      if (current && currentWidth + width > maxWidth) {
+        lines.push(current);
+        current = char;
+        currentWidth = width;
+      } else {
+        current += char;
+        currentWidth += width;
+      }
+    }
+
+    if (current) lines.push(current);
+  });
+
+  return lines;
 }
 
 export function calculateNodeWidth(label: string, fontSize: number): number {
@@ -47,22 +91,10 @@ export function calculateNodeWidth(label: string, fontSize: number): number {
 }
 
 export function calculateNodeHeight(label: string, fontSize: number): number {
-  if (!label) return NODE_DEFAULT_HEIGHT;
+  const lines = wrapLabel(label, fontSize).length;
+  if (lines === 0) return NODE_DEFAULT_HEIGHT;
 
   const lineHeight = fontSize * NODE_LINE_HEIGHT_RATIO;
-  const textWidth = calculateTextWidth(label, fontSize);
-  const singleLineWidth = textWidth + NODE_PADDING * 2;
-
-  if (singleLineWidth <= NODE_MAX_WIDTH) {
-    const height = lineHeight + NODE_PADDING * 2;
-    return Math.max(NODE_MIN_HEIGHT, Math.min(height, NODE_MAX_HEIGHT));
-  }
-
-  const avgCharWidth = fontSize * 0.8;
-  const usableWidth = NODE_MAX_WIDTH - NODE_PADDING * 2;
-  const charsPerLine = Math.max(1, Math.floor(usableWidth / avgCharWidth));
-  const lines = Math.ceil(label.length / charsPerLine);
-
   const height = lines * lineHeight + NODE_PADDING * 2;
 
   return Math.max(NODE_MIN_HEIGHT, Math.min(height, NODE_MAX_HEIGHT));
@@ -194,6 +226,41 @@ export interface EdgeLabelPlacement {
   bounds: LabelBounds;
 }
 
+/** 曲线的控制点：渲染与标签摆位必须用同一份几何，否则标签会飘在线外 */
+export function getCurveControlPoint(
+  fromPos: { x: number; y: number },
+  toPos: { x: number; y: number }
+): { x: number; y: number } {
+  const midX = (fromPos.x + toPos.x) / 2;
+  const midY = (fromPos.y + toPos.y) / 2;
+  return {
+    x: midX + (toPos.y - fromPos.y) * 0.2,
+    y: midY - (toPos.x - fromPos.x) * 0.2,
+  };
+}
+
+/** 边上的参数点：曲线按二次贝塞尔采样，其余按直线采样 */
+export function pointOnEdge(
+  fromPos: { x: number; y: number },
+  toPos: { x: number; y: number },
+  t: number,
+  edgeType?: EdgeType
+): { x: number; y: number } {
+  if (edgeType === 'curve') {
+    const ctrl = getCurveControlPoint(fromPos, toPos);
+    const mt = 1 - t;
+    return {
+      x: mt * mt * fromPos.x + 2 * mt * t * ctrl.x + t * t * toPos.x,
+      y: mt * mt * fromPos.y + 2 * mt * t * ctrl.y + t * t * toPos.y,
+    };
+  }
+
+  return {
+    x: fromPos.x + (toPos.x - fromPos.x) * t,
+    y: fromPos.y + (toPos.y - fromPos.y) * t,
+  };
+}
+
 /** 从中点开始向两端扩散的候选位置，同样干净时优先靠近中点 */
 const EDGE_LABEL_CANDIDATE_T = [0.5, 0.38, 0.62, 0.26, 0.74];
 
@@ -210,7 +277,8 @@ export function placeEdgeLabel(
   toPos: { x: number; y: number },
   obstacles: LabelBounds[] = [],
   fontSize = EDGE_LABEL_FONT_SIZE,
-  yOffset = EDGE_LABEL_Y_OFFSET
+  yOffset = EDGE_LABEL_Y_OFFSET,
+  edgeType?: EdgeType
 ): EdgeLabelPlacement | null {
   const trimmed = label?.trim();
   if (!trimmed) return null;
@@ -228,10 +296,9 @@ export function placeEdgeLabel(
   let bestScore = Infinity;
 
   EDGE_LABEL_CANDIDATE_T.forEach((t, index) => {
-    const cx = fromPos.x + (toPos.x - fromPos.x) * t;
-    const cy = fromPos.y + (toPos.y - fromPos.y) * t;
-    const bounds = edgeLabelBoundsAt(trimmed, cx, cy, fontSize, yOffset);
-    placements.push({ x: cx, y: cy, bounds });
+    const point = pointOnEdge(fromPos, toPos, t, edgeType);
+    const bounds = edgeLabelBoundsAt(trimmed, point.x, point.y, fontSize, yOffset);
+    placements.push({ x: point.x, y: point.y, bounds });
 
     let overlap = 0;
     for (const box of inflated) {
