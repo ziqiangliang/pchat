@@ -23,10 +23,9 @@ const CANCEL_SPEAK_DELAY = 200;
 
 function isProblematicBrowser(): boolean {
   const ua = navigator.userAgent.toLowerCase();
-  return ua.includes('huawei') ||
-         ua.includes('honor') ||
-         ua.includes('harmony') ||
-         (ua.includes('android') && ua.includes('micromessenger'));
+  // 只屏蔽已知会卡死的内置浏览器；华为/鸿蒙不再直接禁用，
+  // 是否真能出声交给 onstart 超时 + 重试兜底，否则会连浏览器语音一起失去
+  return ua.includes('android') && ua.includes('micromessenger');
 }
 
 class TTSService {

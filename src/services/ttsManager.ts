@@ -223,30 +223,68 @@ class TTSManager {
     }
   }
 
-  private async doSpeak(text: string, options?: { rate?: number }): Promise<void> {
-    try {
-      this.stopAll();
+  /** 当前不可用时依次尝试的 provider 顺序 */
+  private buildFallbackChain(): TTSProvider[] {
+    const available: TTSProvider[] = [];
+    if (systemTTSService.isSupported) available.push('system');
+    if (aliyunTTSService.isSupported) available.push('aliyun');
+    if (ttsService.isSupported()) available.push('native');
 
-      if (this.currentProvider === 'system' && systemTTSService.isSupported) {
-        if (options?.rate) {
-          systemTTSService.setRate(options.rate);
-        }
-        await systemTTSService.speak(text, { rate: options?.rate });
-      } else if (this.currentProvider === 'aliyun' && aliyunTTSService.isSupported) {
-        if (options?.rate) {
-          aliyunTTSService.setSpeechRate(options.rate * 100);
-        }
-        await aliyunTTSService.speak(text);
-      } else {
-        if (options?.rate) {
-          ttsService.setRate(options.rate);
-        }
-        ttsService.speak(text, { rate: options?.rate });
+    if (available.length === 0) return [this.currentProvider];
+
+    const index = available.indexOf(this.currentProvider);
+    if (index <= 0) return available;
+
+    return [this.currentProvider, ...available.filter(p => p !== this.currentProvider)];
+  }
+
+  private async speakWith(
+    provider: TTSProvider,
+    text: string,
+    options?: { rate?: number }
+  ): Promise<void> {
+    if (provider === 'system') {
+      if (options?.rate) {
+        systemTTSService.setRate(options.rate);
       }
-    } catch (error) {
-      console.error('TTS speak error:', error);
-      throw error;
+      await systemTTSService.speak(text, { rate: options?.rate });
+      return;
     }
+
+    if (provider === 'aliyun') {
+      if (options?.rate) {
+        aliyunTTSService.setSpeechRate(options.rate * 100);
+      }
+      await aliyunTTSService.speak(text);
+      return;
+    }
+
+    if (options?.rate) {
+      ttsService.setRate(options.rate);
+    }
+    ttsService.speak(text, { rate: options?.rate });
+  }
+
+  private async doSpeak(text: string, options?: { rate?: number }): Promise<void> {
+    this.stopAll();
+
+    const chain = this.buildFallbackChain();
+    let lastError: unknown = null;
+
+    for (const provider of chain) {
+      try {
+        await this.speakWith(provider, text, options);
+        if (provider !== this.currentProvider) {
+          console.warn(`[TTS] ${this.currentProvider} 不可用，已降级到 ${provider}`);
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        console.warn(`[TTS] ${provider} 播报失败，尝试下一个:`, error);
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error('TTS 播报失败');
   }
 
   public pause(): void {
