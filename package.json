@@ -33,6 +33,7 @@
     "eval:tune": "npx tsx scripts/eval-tune.ts"
   },
   "dependencies": {
+    "@capacitor-community/text-to-speech": "^8.0.2",
     "@capacitor/android": "^8.3.0",
     "@capacitor/cli": "^8.3.0",
     "@capacitor/core": "^8.3.0",

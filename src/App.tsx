@@ -8,7 +8,6 @@ import { ChatInterface } from './components/ChatInterface';
 import { PlaybackControls } from './components/PlaybackControls';
 import { DraggablePlaybackControls } from './components/DraggablePlaybackControls';
 import { MobileStepBar } from './components/MobileStepBar';
-import { ttsService } from './services/ttsService';
 import { ttsManager } from './services/ttsManager';
 import { safeParseDSL, extractStreamingSteps } from './utils/jsonParser';
 import { postProcessDSL, buildRepairPrompt, formatEvalIssuesForRetry } from './utils/dslPostProcessor';
@@ -94,7 +93,7 @@ function App() {
   }, [dsl, resetGraphState, stepPlayer]);
 
   const handleVolumeChange = useCallback((vol: number) => {
-    ttsService.setVolume(vol);
+    ttsManager.setVolume(vol);
     if (vol === 0) {
       ttsManager.stop();
       setTtsEnabled(false);

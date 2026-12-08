@@ -36,7 +36,9 @@
     "notSupported": "当前浏览器不支持语音合成",
     "provider": "TTS服务商",
     "native": "浏览器原生",
-    "aliyun": "阿里云"
+    "aliyun": "阿里云",
+    "system": "系统语音（推荐）",
+    "noVoicePack": "系统未安装语音包"
   },
   "chat": {
     "placeholder": "输入你的问题",

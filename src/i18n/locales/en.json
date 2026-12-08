@@ -36,7 +36,9 @@
     "notSupported": "TTS not supported in this browser",
     "provider": "TTS Provider",
     "native": "Browser Native",
-    "aliyun": "Aliyun"
+    "aliyun": "Aliyun",
+    "system": "System Voice (Recommended)",
+    "noVoicePack": "No voice pack installed"
   },
   "chat": {
     "placeholder": "Enter your question",

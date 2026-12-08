@@ -1,7 +1,8 @@
 import { aliyunTTSService } from './aliyunTTSService';
+import { systemTTSService } from './systemTTSService';
 import { ttsService } from './ttsService';
 
-export type TTSProvider = 'native' | 'aliyun';
+export type TTSProvider = 'system' | 'native' | 'aliyun';
 
 export interface TTSManagerState {
   provider: TTSProvider;
@@ -20,7 +21,10 @@ class TTSManager {
   private speakPromise: Promise<void> | null = null;
 
   constructor() {
-    this.currentProvider = aliyunTTSService.isSupported ? 'aliyun' : 'native';
+    // 有原生插件时优先系统语音：华为等机型会禁用 Web Speech，原生 TTS 才能出声
+    this.currentProvider = systemTTSService.isSupported
+      ? 'system'
+      : (aliyunTTSService.isSupported ? 'aliyun' : 'native');
 
     ttsService.setStateChangeCallback(() => {
       if (this.currentProvider === 'native') {
@@ -57,6 +61,24 @@ class TTSManager {
         this.onTTSErrorCallback();
       }
     });
+
+    systemTTSService.subscribe(() => {
+      if (this.currentProvider === 'system') {
+        this.notifyListeners();
+      }
+    });
+
+    systemTTSService.setSpeakEndCallback(() => {
+      if (this.onSpeakEndCallback) {
+        this.onSpeakEndCallback();
+      }
+    });
+
+    systemTTSService.setTTSErrorCallback(() => {
+      if (this.onTTSErrorCallback) {
+        this.onTTSErrorCallback();
+      }
+    });
   }
 
   public subscribe(listener: (state: TTSManagerState) => void): () => void {
@@ -74,6 +96,17 @@ class TTSManager {
   public getState(): TTSManagerState {
     const nativeState = ttsService.getState();
     const aliyunState = aliyunTTSService.currentState;
+
+    if (this.currentProvider === 'system') {
+      const systemState = systemTTSService.currentState;
+      return {
+        provider: this.currentProvider,
+        isPlaying: systemState.isPlaying,
+        isPaused: systemState.isPaused,
+        currentText: systemState.currentText,
+        error: systemState.error,
+      };
+    }
 
     if (this.currentProvider === 'aliyun') {
       return {
@@ -98,7 +131,16 @@ class TTSManager {
     return aliyunTTSService.isSupported;
   }
 
+  public get isSystemSupported(): boolean {
+    return systemTTSService.isSupported;
+  }
+
+  public get isNativeSupported(): boolean {
+    return ttsService.isSupported();
+  }
+
   private stopAll(): void {
+    systemTTSService.stop();
     aliyunTTSService.stop();
     ttsService.stop(true);
   }
@@ -106,6 +148,11 @@ class TTSManager {
   public setProvider(provider: TTSProvider): void {
     if (provider === 'aliyun' && !aliyunTTSService.isSupported) {
       console.warn('阿里云 TTS 未配置，请检查环境变量');
+      return;
+    }
+
+    if (provider === 'system' && !systemTTSService.isSupported) {
+      console.warn('系统语音仅在 App 内可用');
       return;
     }
 
@@ -120,6 +167,9 @@ class TTSManager {
   }
 
   public getConfig(): { voice: string } {
+    if (this.currentProvider === 'system') {
+      return systemTTSService.getConfig();
+    }
     if (this.currentProvider === 'aliyun') {
       return aliyunTTSService.getConfig();
     }
@@ -135,11 +185,19 @@ class TTSManager {
   }
 
   public setRate(rate: number): void {
-    if (this.currentProvider === 'aliyun') {
+    if (this.currentProvider === 'system') {
+      systemTTSService.setRate(rate);
+    } else if (this.currentProvider === 'aliyun') {
       aliyunTTSService.setSpeechRate(rate * 100);
     } else {
       ttsService.setRate(rate);
     }
+  }
+
+  public setVolume(volume: number): void {
+    systemTTSService.setVolume(volume);
+    aliyunTTSService.setVolume(volume * 100);
+    ttsService.setVolume(volume);
   }
 
   public async speak(text: string, options?: { rate?: number }): Promise<void> {
@@ -169,7 +227,12 @@ class TTSManager {
     try {
       this.stopAll();
 
-      if (this.currentProvider === 'aliyun' && aliyunTTSService.isSupported) {
+      if (this.currentProvider === 'system' && systemTTSService.isSupported) {
+        if (options?.rate) {
+          systemTTSService.setRate(options.rate);
+        }
+        await systemTTSService.speak(text, { rate: options?.rate });
+      } else if (this.currentProvider === 'aliyun' && aliyunTTSService.isSupported) {
         if (options?.rate) {
           aliyunTTSService.setSpeechRate(options.rate * 100);
         }
@@ -187,7 +250,9 @@ class TTSManager {
   }
 
   public pause(): void {
-    if (this.currentProvider === 'aliyun') {
+    if (this.currentProvider === 'system') {
+      systemTTSService.pause();
+    } else if (this.currentProvider === 'aliyun') {
       aliyunTTSService.pause();
     } else {
       ttsService.pause();
@@ -195,7 +260,9 @@ class TTSManager {
   }
 
   public resume(): void {
-    if (this.currentProvider === 'aliyun') {
+    if (this.currentProvider === 'system') {
+      systemTTSService.resume();
+    } else if (this.currentProvider === 'aliyun') {
       aliyunTTSService.resume();
     } else {
       ttsService.resume();

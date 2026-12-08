@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useStore } from '../stores/store';
 import { ttsManager, TTSProvider } from '../services/ttsManager';
 import { ttsService } from '../services/ttsService';
+import { systemTTSService, SystemTTSVoice } from '../services/systemTTSService';
 
 interface PlaybackControlsProps {
   totalSteps: number;
@@ -27,6 +28,28 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
   const [showTtsSettings, setShowTtsSettings] = useState(false);
   const [ttsProvider, setTtsProvider] = useState<TTSProvider>(() => ttsManager.getProvider());
   const [ttsManagerState, setTtsManagerState] = useState(() => ttsManager.getState());
+  const [systemVoices, setSystemVoices] = useState<SystemTTSVoice[]>([]);
+  const [systemVoiceURI, setSystemVoiceURI] = useState('');
+  const [systemRate, setSystemRate] = useState(1.3);
+
+  useEffect(() => {
+    if (ttsProvider !== 'system') return;
+
+    let cancelled = false;
+    void systemTTSService.getVoices().then(voices => {
+      if (cancelled) return;
+      setSystemVoices(voices);
+      const preferred = voices.find(v => v.lang.toLowerCase().startsWith('zh')) || voices[0];
+      if (preferred) {
+        setSystemVoiceURI(preferred.voiceURI);
+        systemTTSService.setVoice(preferred.voiceURI);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ttsProvider]);
 
   useEffect(() => {
     const unsubscribe = ttsManager.subscribe((state) => {
@@ -90,6 +113,17 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
 
   const handleTtsRateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     ttsService.setRate(parseFloat(e.target.value));
+  };
+
+  const handleSystemVoiceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    setSystemVoiceURI(e.target.value);
+    systemTTSService.setVoice(e.target.value);
+  };
+
+  const handleSystemRateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rate = parseFloat(e.target.value);
+    setSystemRate(rate);
+    ttsManager.setRate(rate);
   };
 
   const handleProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -194,7 +228,7 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
 
         {showTtsSettings && ttsEnabled && (
           <div className="tts-settings">
-            {ttsManager.isAliyunSupported && (
+            {(ttsManager.isSystemSupported || ttsManager.isAliyunSupported) && (
               <div className="tts-settings__row">
                 <label className="tts-settings__label">{t('tts.provider')}</label>
                 <select
@@ -202,10 +236,52 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
                   value={ttsProvider}
                   onChange={handleProviderChange}
                 >
+                  {ttsManager.isSystemSupported && (
+                    <option value="system">{t('tts.system')}</option>
+                  )}
                   <option value="native">{t('tts.native')}</option>
-                  <option value="aliyun">{t('tts.aliyun')}</option>
+                  {ttsManager.isAliyunSupported && (
+                    <option value="aliyun">{t('tts.aliyun')}</option>
+                  )}
                 </select>
               </div>
+            )}
+
+            {ttsProvider === 'system' && (
+              <>
+                <div className="tts-settings__row">
+                  <label className="tts-settings__label">{t('tts.voice')}</label>
+                  {systemVoices.length > 0 ? (
+                    <select
+                      className="tts-settings__select"
+                      value={systemVoiceURI}
+                      onChange={handleSystemVoiceChange}
+                    >
+                      {systemVoices.map(voice => (
+                        <option key={voice.voiceURI} value={voice.voiceURI}>
+                          {voice.name} ({voice.lang})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="tts-settings__value">{t('tts.noVoicePack')}</span>
+                  )}
+                </div>
+
+                <div className="tts-settings__row">
+                  <label className="tts-settings__label">{t('tts.rate')}</label>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="2"
+                    step="0.1"
+                    value={systemRate}
+                    onChange={handleSystemRateChange}
+                    className="tts-settings__slider"
+                  />
+                  <span className="tts-settings__value">{systemRate.toFixed(1)}x</span>
+                </div>
+              </>
             )}
 
             {ttsProvider === 'native' && (
