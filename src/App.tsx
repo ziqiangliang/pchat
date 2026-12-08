@@ -568,6 +568,7 @@ function App() {
             onJumpToStep={handleJumpToStep}
             onReplay={handleReplay}
             onToggleMute={() => handleVolumeChange(ttsEnabled ? 0 : 1)}
+            onOpenMenu={() => setMobileMenuOpen(true)}
           />
         )}
 

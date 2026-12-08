@@ -13,6 +13,7 @@ interface MobileStepBarProps {
   onJumpToStep: (step: number) => void;
   onReplay: () => void;
   onToggleMute: () => void;
+  onOpenMenu: () => void;
 }
 
 /** 步骤过多时不再画点，改用「当前 / 总数」 */
@@ -29,7 +30,8 @@ export const MobileStepBar: React.FC<MobileStepBarProps> = ({
   onNext,
   onJumpToStep,
   onReplay,
-  onToggleMute
+  onToggleMute,
+  onOpenMenu
 }) => {
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -53,6 +55,13 @@ export const MobileStepBar: React.FC<MobileStepBarProps> = ({
           >
             <span className="msb-more-icon">{muted ? '🔇' : '🔊'}</span>
             <span>{muted ? t('mobile.sound') : t('mobile.mute')}</span>
+          </button>
+          <button
+            className="msb-more-item"
+            onClick={() => { onOpenMenu(); setMoreOpen(false); }}
+          >
+            <span className="msb-more-icon">☰</span>
+            <span>{t('mobile.openMenu')}</span>
           </button>
         </div>
       )}
@@ -103,6 +112,11 @@ export const MobileStepBar: React.FC<MobileStepBarProps> = ({
         )}
         {hasSteps && totalSteps > MAX_DOTS && (
           <span className="msb-count">{currentStep + 1} / {totalSteps}</span>
+        )}
+        {hasSteps && (
+          <span className="msb-landscape-count">
+            {currentStep >= 0 ? currentStep + 1 : 0} / {totalSteps}
+          </span>
         )}
       </div>
 
