@@ -17,7 +17,8 @@ import {
   NODE_LINE_HEIGHT_RATIO,
   NODE_ANIMATION_DURATION,
   ANNOTATION_OFFSET,
-  DEFAULT_NODE_RADIUS
+  DEFAULT_NODE_RADIUS,
+  ANCHORED_POINT_RADIUS
 } from '../config';
 import {
   getNodeBox,
@@ -489,9 +490,11 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const isMath = isMathNode(node);
     const isFigure = isFigureNodeType(nodeType);
 
-    // 圆形节点跟着文字撑开，避免 label 溢出圆外
+    // 圆形节点跟着文字撑开，避免 label 溢出圆外；
+    // 挂在坐标系上的点是刻度标记，默认用小半径（显式 size.radius 仍优先）
+    const defaultRadius = node.coord?.on ? ANCHORED_POINT_RADIUS : DEFAULT_NODE_RADIUS;
     const radius = Math.max(
-      node.size?.radius || DEFAULT_NODE_RADIUS,
+      node.size?.radius || defaultRadius,
       width / 2,
       height / 2
     );

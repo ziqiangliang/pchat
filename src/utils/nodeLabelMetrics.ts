@@ -11,6 +11,7 @@ import {
   NODE_CHAR_WIDTH_CHINESE,
   NODE_CHAR_WIDTH_ENGLISH,
   DEFAULT_NODE_RADIUS,
+  ANCHORED_POINT_RADIUS,
 } from '../config/config';
 import { Node, NODE_STYLES, NodeType, EdgeType, FigureNodeType, isFigureNodeType } from '../types';
 import {
@@ -247,7 +248,9 @@ export function getNodeBox(node: Node): { width: number; height: number } {
 
   const labelWidth = calculateNodeWidth(label, style.fontSize);
   const labelHeight = calculateNodeHeight(label, style.fontSize);
-  const minSide = style.shape === 'circle' ? DEFAULT_NODE_RADIUS * 2 : 0;
+  // 挂在坐标系上的圆形节点是刻度标记，用小半径；长 label 仍会把盒子撑开
+  const baseRadius = node.coord?.on ? ANCHORED_POINT_RADIUS : DEFAULT_NODE_RADIUS;
+  const minSide = style.shape === 'circle' ? baseRadius * 2 : 0;
 
   return {
     width: Math.max(declaredWidth, labelWidth, minSide),
