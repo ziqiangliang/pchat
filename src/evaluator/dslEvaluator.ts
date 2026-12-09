@@ -654,6 +654,20 @@ function checkNodeCoord(
   if (node.type === 'square' && figure.type === 'axes') {
     const corner = (Array.isArray(anchor.at) ? anchor.at : [anchor.at]).map(Number);
     const opposite = (Array.isArray(node.data) ? node.data : []).map(Number);
+    // 对角也必须落在坐标系的数据范围内：outside 的正方形会画到网格外，变成悬空贴纸
+    if (opposite.length >= 2 && Number.isFinite(opposite[0]) && Number.isFinite(opposite[1])) {
+      const cornerOut = opposite[0] < range.x![0] || opposite[0] > range.x![1]
+        || opposite[1] < range.y![0] || opposite[1] > range.y![1];
+      if (cornerOut) {
+        issues.push(issue(
+          'error',
+          'semantic',
+          'COORD_OUT_OF_RANGE',
+          `节点 "${node.id}" 的对角 ${JSON.stringify(node.data)} 超出图元 "${anchor.on}" 的数据范围，正方形会画到坐标系外`,
+          { stepIndex, path }
+        ));
+      }
+    }
     if (corner.length >= 2 && opposite.length >= 2) {
       const dx = Math.abs(opposite[0] - corner[0]);
       const dy = Math.abs(opposite[1] - corner[1]);

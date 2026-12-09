@@ -30,7 +30,7 @@ axes(坐标系), numberLine(数轴), barChart(柱状图), matrix(矩阵), brace(
 { "id": "O", "label": "O", "type": "dataPoint", "coord": { "on": "ax", "at": [0, 0] } }
 - axes：at:[x,y]，必须是 data 区间内的数据坐标；numberLine：at:数值
 - barChart：at:[柱索引]；matrix：at:[行,列]
-- square：coord.on 指向坐标系并给一个角，data 给对角 [x2,y2]，用来表达"以 a 为边的面积"；注意 square 只画轴对齐的，两个对角的数据边长必须相等
+- square：coord.on 指向坐标系并给一个角，data 给对角 [x2,y2]，用来表达"以 a 为边的面积"；注意 square 只画轴对齐的，两个对角的数据边长必须相等，且两个角都要落在 axes 的 data 范围内（正方形超出网格会被判错）
 - polygon：coord.on 指向坐标系（不用 at），data 给顶点数组 [[x1,y1],[x2,y2],...]，用来画斜边上的正方形、任意三角形等非轴对齐图形
 - 画了 axes/numberLine 却没有任何节点 coord 挂上去，等于坐标系只是背景板，会被判为图文不符
 
