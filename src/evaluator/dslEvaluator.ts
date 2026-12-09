@@ -439,7 +439,8 @@ function checkVisibleEdgeLabels(
   issues: EvalIssue[],
   reportedEdgePairs: Set<string>,
   reportedEdgeNodePairs: Set<string>,
-  reportedFarLabels: Set<string>
+  reportedFarLabels: Set<string>,
+  anchoredTo: Map<string, string> = new Map()
 ): void {
   // 后摆的标签把先摆的当作障碍，避免同一区域的多条边 label 互相压住。
   // 坐标系/数轴只是网格与刻度，文字压在上面是正常的，不参与避让。
@@ -515,6 +516,11 @@ function checkVisibleEdgeLabels(
 
   labeledEdges.forEach(({ edge, bounds }) => {
     visibleNodes.forEach((node) => {
+      // 坐标系/数轴只是背景网格，边标签画在里面是正常的；
+      // 边端点挂着的图元是"容器"，与它的标签不算互相压住
+      if (node.type === 'axes' || node.type === 'numberLine') return;
+      if (anchoredTo.get(edge.from) === node.id || anchoredTo.get(edge.to) === node.id) return;
+
       const nodeBox = getNodeLabelBounds(node);
       if (!labelBoundsOverlap(bounds, nodeBox)) return;
 
@@ -953,7 +959,8 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
       issues,
       reportedEdgeLabelPairs,
       reportedEdgeNodeLabelPairs,
-      reportedFarLabels
+      reportedFarLabels,
+      anchoredTo
     );
   });
 

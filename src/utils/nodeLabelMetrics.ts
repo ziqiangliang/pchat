@@ -246,11 +246,20 @@ export function getNodeBox(node: Node): { width: number; height: number } {
     };
   }
 
+  // 挂在坐标系上的圆形节点是"点 + 旁侧标签"（Manim 的 Dot + next_to）：
+  // 盒子只算点本身，label 画在点旁边，不参与撑盒——否则 "O(0,0)" 这类
+  // 文字会把点撑成大圆，盖住整个网格。
+  if (node.coord?.on && style.shape === 'circle') {
+    const r = node.size?.radius ?? ANCHORED_POINT_RADIUS;
+    return {
+      width: Math.max(declaredWidth, r * 2),
+      height: Math.max(declaredHeight, r * 2),
+    };
+  }
+
   const labelWidth = calculateNodeWidth(label, style.fontSize);
   const labelHeight = calculateNodeHeight(label, style.fontSize);
-  // 挂在坐标系上的圆形节点是刻度标记，用小半径；长 label 仍会把盒子撑开
-  const baseRadius = node.coord?.on ? ANCHORED_POINT_RADIUS : DEFAULT_NODE_RADIUS;
-  const minSide = style.shape === 'circle' ? baseRadius * 2 : 0;
+  const minSide = style.shape === 'circle' ? DEFAULT_NODE_RADIUS * 2 : 0;
 
   return {
     width: Math.max(declaredWidth, labelWidth, minSide),
@@ -266,6 +275,30 @@ export function getNodeLabelBounds(node: Node, position?: { x: number; y: number
 
   const nodeType: NodeType = node.type || 'concept';
   const style = NODE_STYLES[nodeType] || NODE_STYLES.concept;
+
+  // 挂在坐标系上的点：文字画在点的右侧（与渲染的旁侧标签同口径），
+  // label bounds 不再以点为中心
+  if (node.coord?.on && style.shape === 'circle') {
+    const r = node.size?.radius ?? ANCHORED_POINT_RADIUS;
+    if (!node.label) {
+      return {
+        left: pos.x - r, right: pos.x + r,
+        top: pos.y - r, bottom: pos.y + r,
+        width: r * 2, height: r * 2,
+      };
+    }
+    const labelWidth = calculateNodeWidth(node.label, style.fontSize);
+    const labelHeight = calculateNodeHeight(node.label, style.fontSize);
+    const left = pos.x + r + 4;
+    return {
+      left,
+      right: left + labelWidth,
+      top: pos.y - labelHeight / 2,
+      bottom: pos.y + labelHeight / 2,
+      width: labelWidth,
+      height: labelHeight,
+    };
+  }
 
   const { width, height } = getNodeBox(node);
   // 普通节点的文字块中心比几何中心低一点；图元按盒子正中算

@@ -491,8 +491,9 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
     const isFigure = isFigureNodeType(nodeType);
 
     // 圆形节点跟着文字撑开，避免 label 溢出圆外；
-    // 挂在坐标系上的点是刻度标记，默认用小半径（显式 size.radius 仍优先）
+    // 挂在坐标系上的点是"点 + 旁侧标签"：半径不随文字撑大（显式 size.radius 仍优先）
     const defaultRadius = node.coord?.on ? ANCHORED_POINT_RADIUS : DEFAULT_NODE_RADIUS;
+    const anchoredPoint = Boolean(node.coord?.on) && style.shape === 'circle';
     const radius = Math.max(
       node.size?.radius || defaultRadius,
       width / 2,
@@ -636,9 +637,9 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
         return (
           <text
             key={key}
-            x={pos.x}
+            x={anchoredPoint ? pos.x + radius + 4 : pos.x}
             y={pos.y + fontSize * 0.2}
-            textAnchor="middle"
+            textAnchor={anchoredPoint ? 'start' : 'middle'}
             fontSize={fontSize}
             fontWeight={isHighlighted ? 'bold' : style.fontWeight}
             fontFamily={style.fontFamily}
@@ -672,15 +673,16 @@ const GraphCanvasComponent: React.FC<GraphCanvasProps> = ({
       if (lines.length === 0) return null;
 
       const lineHeight = style.fontSize * NODE_LINE_HEIGHT_RATIO;
-      // 与 getNodeLabelBounds 同口径：文字块中心 = pos.y + fontSize / 3
-      const centerY = pos.y + style.fontSize / 3;
+      // 与 getNodeLabelBounds 同口径：普通节点文字块中心 = pos.y + fontSize / 3；
+      // 锚定点文字画在点右侧、垂直居中于点
+      const centerY = anchoredPoint ? pos.y : pos.y + style.fontSize / 3;
       const firstLineY = centerY - ((lines.length - 1) * lineHeight) / 2;
 
       return (
         <text
           key={key}
-          x={pos.x}
-          textAnchor="middle"
+          x={anchoredPoint ? pos.x + radius + 4 : pos.x}
+          textAnchor={anchoredPoint ? 'start' : 'middle'}
           fontSize={style.fontSize}
           fontWeight={isHighlighted ? 'bold' : style.fontWeight}
           fontFamily={style.fontFamily}
