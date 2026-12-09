@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { easeByRate } from '../utils/animationRate';
 
 interface ViewportState {
   scale: number;
@@ -101,7 +102,8 @@ export function useCanvasGesture(
 
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / CAMERA_MS);
-      const eased = 1 - Math.pow(1 - t, 3);
+      // 镜头用 smooth（Manim 的 rate_func=smooth），先加速后减速，不要线性硬切
+      const eased = easeByRate(t, 'smooth');
       setViewport({
         scale: from.scale + (target.scale - from.scale) * eased,
         offsetX: from.offsetX + (target.offsetX - from.offsetX) * eased,

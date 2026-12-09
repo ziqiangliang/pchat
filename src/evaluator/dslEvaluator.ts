@@ -1,20 +1,25 @@
 import {
   CANVAS_WIDTH,
-  CANVAS_HEIGHT,
-  DEFAULT_NODE_RADIUS,
-  NODE_MIN_WIDTH,
-  NODE_MIN_HEIGHT
+  CANVAS_HEIGHT
 } from '../config/config';
 import {
   getNodeBox,
   getNodeLabelBounds,
   placeEdgeLabel,
+  pointOnEdge,
   labelBoundsOverlap,
   nodeLabelsOverlap,
   overlapArea,
   type LabelBounds,
 } from '../utils/nodeLabelMetrics';
 import { safeParseDSL } from '../utils/jsonParser';
+import {
+  toFigureFrame,
+  mapFigurePoint,
+  mapFigureRect,
+  mapFigurePolygon,
+  polygonCentroid
+} from '../utils/figureGeometry';
 import { layoutOptimizer, buildNodeVisibility } from '../engines/layoutOptimizer';
 import {
   DSL,
@@ -23,7 +28,11 @@ import {
   LayoutType,
   Node,
   NodeType,
-  Step
+  Position,
+  Step,
+  RATE_FUNCS,
+  RateFunc,
+  isFigureNodeType
 } from '../types';
 import {
   CATEGORY_WEIGHTS,
@@ -36,7 +45,8 @@ import {
 } from './types';
 
 const VALID_NODE_TYPES: NodeType[] = [
-  'vertex', 'concept', 'dataPoint', 'annotation', 'image', 'process', 'event'
+  'vertex', 'concept', 'dataPoint', 'annotation', 'image', 'process', 'event',
+  'math', 'axes', 'numberLine', 'barChart', 'matrix', 'brace', 'square', 'polygon'
 ];
 const VALID_EDGE_TYPES: EdgeType[] = ['straight', 'curve', 'arrow', 'diagonal'];
 const VALID_LAYOUT_TYPES: LayoutType[] = ['geometry', 'flow', 'network', 'data'];
@@ -49,6 +59,8 @@ const SEVERITY_PENALTY: Record<IssueSeverity, number> = {
 
 /** 两个节点盒子的可见间隙小于该值时提示「过近」 */
 const MIN_VISUAL_GAP = 8;
+/** 边标签中心离所属边超过该距离，说明被避让逻辑甩到了不相干的位置 */
+const MAX_EDGE_LABEL_DISTANCE = 80;
 
 function issue(
   severity: IssueSeverity,
@@ -108,21 +120,8 @@ function getNodePosition(node: Node): { x: number; y: number } {
 }
 
 function estimateNodeSize(node: Node): { width: number; height: number } {
-  if (node.size?.width && node.size?.height) {
-    return { width: node.size.width, height: node.size.height };
-  }
-
-  if (node.size?.radius) {
-    const diameter = node.size.radius * 2;
-    return { width: diameter, height: diameter };
-  }
-
-  if (node.type === 'vertex' || node.type === 'dataPoint' || node.type === 'event') {
-    const diameter = DEFAULT_NODE_RADIUS * 2;
-    return { width: diameter, height: diameter };
-  }
-
-  return { width: NODE_MIN_WIDTH, height: NODE_MIN_HEIGHT };
+  // 与渲染同一口径：文字撑开、图元默认占位都由 getNodeBox 决定
+  return getNodeBox(node);
 }
 
 function boxesOverlap(a: Node, b: Node): boolean {
@@ -157,8 +156,13 @@ function stepHasAction(step: Step): boolean {
     (step.connect && step.connect.length > 0) ||
     (step.remove && step.remove.length > 0) ||
     (step.highlight && step.highlight.length > 0) ||
+    (step.transform && step.transform.length > 0) ||
     (step.timeline && step.timeline.length > 0)
   );
+}
+
+function isValidRate(rate?: string): boolean {
+  return Boolean(rate) && RATE_FUNCS.includes(rate as RateFunc);
 }
 
 function checkPromptCompliance(rawText: string, issues: EvalIssue[]): void {
@@ -186,12 +190,14 @@ function checkSchema(dsl: DSL, issues: EvalIssue[]): void {
   dsl.steps.forEach((step, stepIndex) => {
     step.add?.forEach((node, nodeIndex) => {
       const path = `steps[${stepIndex}].add[${nodeIndex}]`;
+      const isFigure = isFigureNodeType(node.type);
 
       if (!node.id) {
         issues.push(issue('error', 'schema', 'MISSING_NODE_ID', '节点缺少 id', { stepIndex, path }));
       }
 
-      if (!node.label || node.label.trim() === '') {
+      // 图元本身已经表达了内容，label 只当图题，可以不写
+      if ((!node.label || node.label.trim() === '') && !isFigure) {
         issues.push(issue('error', 'schema', 'MISSING_NODE_LABEL', '节点缺少 label', { stepIndex, path }));
       }
 
@@ -199,18 +205,76 @@ function checkSchema(dsl: DSL, issues: EvalIssue[]): void {
         issues.push(issue('warning', 'schema', 'INVALID_NODE_TYPE', `未知节点类型: ${node.type}`, { stepIndex, path }));
       }
 
-      if (node.x === undefined && node.pos?.x === undefined) {
-        issues.push(issue('warning', 'prompt', 'MISSING_NODE_X', '节点缺少 x 坐标', { stepIndex, path }));
+      if (node.type === 'barChart' && !Array.isArray(node.data)) {
+        issues.push(issue('warning', 'schema', 'MISSING_FIGURE_DATA', 'barChart 需要 data 数组提供柱高', { stepIndex, path }));
       }
 
-      if (node.y === undefined && node.pos?.y === undefined) {
-        issues.push(issue('warning', 'prompt', 'MISSING_NODE_Y', '节点缺少 y 坐标', { stepIndex, path }));
+      if (node.type === 'matrix' && !(Array.isArray(node.data) && Array.isArray(node.data[0]))) {
+        issues.push(issue('warning', 'schema', 'MISSING_FIGURE_DATA', 'matrix 需要二维 data 数组', { stepIndex, path }));
+      }
+
+      if (node.type === 'square' && !(Array.isArray(node.data) && node.coord)) {
+        issues.push(issue('warning', 'schema', 'MISSING_FIGURE_DATA', 'square 需要用 coord 给一个角、data 给对角 [x2,y2]', { stepIndex, path }));
+      }
+
+      if (node.type === 'polygon' && !(node.coord?.on && Array.isArray(node.data) && node.data.length >= 3)) {
+        issues.push(issue('warning', 'schema', 'MISSING_FIGURE_DATA', 'polygon 需要 coord.on 指向坐标系、data 给至少 3 个顶点 [[x,y],...]', { stepIndex, path }));
+      }
+
+      // 挂在图元坐标系上的节点由映射定位，本来就不该写 x/y
+      if (!node.coord) {
+        if (node.x === undefined && node.pos?.x === undefined) {
+          issues.push(issue('warning', 'prompt', 'MISSING_NODE_X', '节点缺少 x 坐标', { stepIndex, path }));
+        }
+
+        if (node.y === undefined && node.pos?.y === undefined) {
+          issues.push(issue('warning', 'prompt', 'MISSING_NODE_Y', '节点缺少 y 坐标', { stepIndex, path }));
+        }
       }
     });
 
     step.connect?.forEach((edge, edgeIndex) => {
       const path = `steps[${stepIndex}].connect[${edgeIndex}]`;
       checkEdge(edge, stepIndex, path, issues);
+    });
+
+    if (step.animate?.rate && !isValidRate(step.animate.rate)) {
+      issues.push(issue(
+        'warning',
+        'schema',
+        'INVALID_RATE',
+        `未知动画速率: ${step.animate.rate}（可用 ${RATE_FUNCS.join('/')}）`,
+        { stepIndex, path: `steps[${stepIndex}].animate.rate` }
+      ));
+    }
+
+    step.transform?.forEach((action, actionIndex) => {
+      const path = `steps[${stepIndex}].transform[${actionIndex}]`;
+
+      if (!action?.id) {
+        issues.push(issue('error', 'schema', 'MISSING_TRANSFORM_ID', 'transform 缺少 id', { stepIndex, path }));
+        return;
+      }
+
+      if (!action.to || typeof action.to !== 'object' || Object.keys(action.to).length === 0) {
+        issues.push(issue(
+          'warning',
+          'schema',
+          'EMPTY_TRANSFORM_TARGET',
+          `transform "${action.id}" 的 to 为空，画面上不会有任何变化`,
+          { stepIndex, path }
+        ));
+      }
+
+      if (action.rate && !isValidRate(action.rate)) {
+        issues.push(issue(
+          'warning',
+          'schema',
+          'INVALID_RATE',
+          `未知动画速率: ${action.rate}（可用 ${RATE_FUNCS.join('/')}）`,
+          { stepIndex, path }
+        ));
+      }
     });
   });
 }
@@ -230,8 +294,19 @@ function checkEdge(
   }
 }
 
-function checkVisibleLayout(visibleNodes: Node[], stepIndex: number, issues: EvalIssue[]): void {
-  visibleNodes.forEach((node) => {
+function checkVisibleLayout(
+  visibleNodes: Node[],
+  stepIndex: number,
+  issues: EvalIssue[],
+  anchoredTo: Map<string, string> = new Map()
+): void {
+  // 正方形是坐标系里的面积块，位置由两个角点决定，不按普通节点盒判重叠
+  const layoutNodes = visibleNodes.filter((node) => node.type !== 'square' && node.type !== 'polygon');
+  // 坐标系/数轴是"容器"：点就画在它里面，不能算作与它重叠
+  const isContainerOf = (child: Node, parent: Node): boolean =>
+    anchoredTo.get(child.id) === parent.id;
+
+  layoutNodes.forEach((node) => {
     if (isOutOfBounds(node)) {
       issues.push(issue(
         'warning',
@@ -243,10 +318,13 @@ function checkVisibleLayout(visibleNodes: Node[], stepIndex: number, issues: Eva
     }
   });
 
-  for (let i = 0; i < visibleNodes.length; i++) {
-    for (let j = i + 1; j < visibleNodes.length; j++) {
-      const a = visibleNodes[i];
-      const b = visibleNodes[j];
+  for (let i = 0; i < layoutNodes.length; i++) {
+    for (let j = i + 1; j < layoutNodes.length; j++) {
+      const a = layoutNodes[i];
+      const b = layoutNodes[j];
+
+      // 挂在坐标系上的点与坐标系本身不算"互相压住"
+      if (isContainerOf(a, b) || isContainerOf(b, a)) continue;
 
       if (boxesOverlap(a, b)) {
         issues.push(issue(
@@ -293,6 +371,58 @@ function checkVisibleLayout(visibleNodes: Node[], stepIndex: number, issues: Eva
   }
 }
 
+/** 标签中心到边（曲线按贝塞尔采样）的最短距离 */
+function labelDistanceToEdge(
+  bounds: LabelBounds,
+  fromPos: { x: number; y: number },
+  toPos: { x: number; y: number },
+  edgeType?: EdgeType
+): number {
+  const centerX = (bounds.left + bounds.right) / 2;
+  const centerY = (bounds.top + bounds.bottom) / 2;
+
+  let min = Infinity;
+  const samples = 16;
+  for (let i = 0; i <= samples; i++) {
+    const point = pointOnEdge(fromPos, toPos, i / samples, edgeType);
+    min = Math.min(min, Math.hypot(point.x - centerX, point.y - centerY));
+  }
+  return min;
+}
+
+/** 图元的数值范围：axes 两轴区间、numberLine 单区间、barChart 项数、matrix 行列数 */
+function figureRange(node: Node): {
+  x?: [number, number];
+  y?: [number, number];
+  value?: [number, number];
+  count?: number;
+  rows?: number;
+  cols?: number;
+} {
+  const data = Array.isArray(node.data) ? node.data : [];
+  const nums = data.map((item) => Number(item));
+
+  if (node.type === 'axes') {
+    return {
+      x: [Number.isFinite(nums[0]) ? nums[0] : 0, Number.isFinite(nums[1]) ? nums[1] : 10],
+      y: [Number.isFinite(nums[2]) ? nums[2] : 0, Number.isFinite(nums[3]) ? nums[3] : 10],
+    };
+  }
+  if (node.type === 'numberLine') {
+    return {
+      value: [Number.isFinite(nums[0]) ? nums[0] : 0, Number.isFinite(nums[1]) ? nums[1] : 10],
+    };
+  }
+  if (node.type === 'barChart') {
+    return { count: nums.length };
+  }
+  if (node.type === 'matrix') {
+    const firstRow = Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
+    return { rows: data.length, cols: firstRow.length };
+  }
+  return {};
+}
+
 interface VisibleEdge {
   from: string;
   to: string;
@@ -308,10 +438,14 @@ function checkVisibleEdgeLabels(
   stepIndex: number,
   issues: EvalIssue[],
   reportedEdgePairs: Set<string>,
-  reportedEdgeNodePairs: Set<string>
+  reportedEdgeNodePairs: Set<string>,
+  reportedFarLabels: Set<string>
 ): void {
-  // 后摆的标签把先摆的当作障碍，避免同一区域的多条边 label 互相压住
-  const obstacles = visibleNodes.map((node) => getNodeLabelBounds(node));
+  // 后摆的标签把先摆的当作障碍，避免同一区域的多条边 label 互相压住。
+  // 坐标系/数轴只是网格与刻度，文字压在上面是正常的，不参与避让。
+  const obstacles = visibleNodes
+    .filter((node) => node.type !== 'axes' && node.type !== 'numberLine')
+    .map((node) => getNodeLabelBounds(node));
 
   const labeledEdges = visibleEdges
     .map((edge) => {
@@ -319,10 +453,12 @@ function checkVisibleEdgeLabels(
       const toNode = nodeRegistry.get(edge.to);
       if (!fromNode || !toNode) return null;
 
+      const fromPos = getNodePosition(fromNode);
+      const toPos = getNodePosition(toNode);
       const placement = placeEdgeLabel(
         edge.label,
-        getNodePosition(fromNode),
-        getNodePosition(toNode),
+        fromPos,
+        toPos,
         obstacles,
         undefined,
         undefined,
@@ -331,9 +467,30 @@ function checkVisibleEdgeLabels(
       if (!placement) return null;
 
       obstacles.push(placement.bounds);
-      return { edge, bounds: placement.bounds };
+      return { edge, bounds: placement.bounds, fromPos, toPos };
     })
-    .filter((item): item is { edge: VisibleEdge; bounds: LabelBounds } => Boolean(item));
+    .filter((item): item is { edge: VisibleEdge; bounds: LabelBounds; fromPos: { x: number; y: number }; toPos: { x: number; y: number } } => Boolean(item));
+
+  // 标签被甩飞：避让过硬时宁可挪远，也要在评测里暴露出来，否则画面上"文字和它描述的线"失联
+  labeledEdges.forEach(({ edge, bounds, fromPos, toPos }) => {
+    const edgeLength = Math.hypot(toPos.x - fromPos.x, toPos.y - fromPos.y);
+    if (edgeLength < 80) return;
+
+    const distance = labelDistanceToEdge(bounds, fromPos, toPos, edge.type);
+    if (distance <= MAX_EDGE_LABEL_DISTANCE) return;
+
+    const pairKey = `${edge.from}->${edge.to}:${edge.label}`;
+    if (reportedFarLabels.has(pairKey)) return;
+    reportedFarLabels.add(pairKey);
+
+    issues.push(issue(
+      'warning',
+      'layout',
+      'EDGE_LABEL_FAR',
+      `连线 "${edge.from}→${edge.to}" 的 label "${edge.label}" 离该边约 ${Math.round(distance)}px，读者难以对应`,
+      { stepIndex, path: `steps[${stepIndex}]` }
+    ));
+  });
 
   for (let i = 0; i < labeledEdges.length; i++) {
     for (let j = i + 1; j < labeledEdges.length; j++) {
@@ -377,6 +534,166 @@ function checkVisibleEdgeLabels(
   });
 }
 
+/**
+ * 坐标系/数轴上的点必须用 coord 挂载。
+ * 只写 x/y 的话，"顶点在原点""标在刻度上"就只是文案，画面上对不上。
+ */
+function checkNodeCoord(
+  node: Node,
+  stepIndex: number,
+  nodeIndex: number,
+  figureRegistry: Map<string, Node>,
+  anchoredFigures: Set<string>,
+  coordOccupancy: Map<string, Set<string>>,
+  issues: EvalIssue[]
+): void {
+  const anchor = node.coord;
+  if (!anchor) return;
+
+  const path = `steps[${stepIndex}].add[${nodeIndex}].coord`;
+
+  if (!anchor.on) {
+    issues.push(issue(
+      'error',
+      'semantic',
+      'COORD_MISSING_FIGURE',
+      `节点 "${node.id}" 的 coord 缺少 on（要挂在哪张坐标系/数轴上）`,
+      { stepIndex, path }
+    ));
+    return;
+  }
+
+  const figure = figureRegistry.get(anchor.on);
+  if (!figure) {
+    issues.push(issue(
+      'error',
+      'semantic',
+      'COORD_UNKNOWN_FIGURE',
+      `节点 "${node.id}" 挂在尚未绘制的图元 "${anchor.on}" 上，请先用 add 画出该图元`,
+      { stepIndex, path }
+    ));
+    return;
+  }
+
+  anchoredFigures.add(anchor.on);
+
+  // polygon 的顶点在 data 里（[[x,y],...]），单个 at 不适用；逐个校验顶点是否落在数据范围内
+  if (node.type === 'polygon') {
+    const range = figureRange(figure);
+    const vertices = Array.isArray(node.data) ? node.data : [];
+    vertices.forEach((vertex) => {
+      const v = (Array.isArray(vertex) ? vertex : [vertex]).map(Number);
+      let bad = v.some((n) => !Number.isFinite(n));
+      if (!bad) {
+        if (figure.type === 'axes') {
+          bad = v.length < 2
+            || v[0] < range.x![0] || v[0] > range.x![1]
+            || v[1] < range.y![0] || v[1] > range.y![1];
+        } else if (figure.type === 'numberLine') {
+          bad = v.length < 1 || v[0] < range.value![0] || v[0] > range.value![1];
+        }
+      }
+      if (bad) {
+        issues.push(issue(
+          'error',
+          'semantic',
+          'COORD_OUT_OF_RANGE',
+          `节点 "${node.id}" 的顶点 ${JSON.stringify(vertex)} 超出图元 "${anchor.on}" 的数据范围`,
+          { stepIndex, path }
+        ));
+      }
+    });
+
+    if (node.x !== undefined || node.y !== undefined) {
+      issues.push(issue(
+        'info',
+        'semantic',
+        'COORD_WITH_XY',
+        `节点 "${node.id}" 同时给了 coord 与 x/y，位置以 coord 为准`,
+        { stepIndex, path }
+      ));
+    }
+    return;
+  }
+
+  const range = figureRange(figure);
+  const values = (Array.isArray(anchor.at) ? anchor.at : [anchor.at]).map(Number);
+  let outOfRange = false;
+
+  if (figure.type === 'axes') {
+    outOfRange = values.length < 2
+      || values[0] < range.x![0] || values[0] > range.x![1]
+      || values[1] < range.y![0] || values[1] > range.y![1];
+  } else if (figure.type === 'numberLine') {
+    outOfRange = values.length < 1 || values[0] < range.value![0] || values[0] > range.value![1];
+  } else if (figure.type === 'barChart') {
+    outOfRange = values.length < 1 || values[0] < 0 || values[0] > (range.count ?? 0) - 1;
+  } else if (figure.type === 'matrix') {
+    outOfRange = values.length < 2
+      || values[0] < 0 || values[0] >= (range.rows ?? 0)
+      || values[1] < 0 || values[1] >= (range.cols ?? 0);
+  }
+
+  if (outOfRange) {
+    issues.push(issue(
+      'error',
+      'semantic',
+      'COORD_OUT_OF_RANGE',
+      `节点 "${node.id}" 的坐标 ${JSON.stringify(anchor.at)} 超出图元 "${anchor.on}" 的数据范围`,
+      { stepIndex, path }
+    ));
+  }
+
+  // square 只画轴对齐的：两个对角在数据空间里的边长必须相等，否则画出来是矩形却叫正方形
+  if (node.type === 'square' && figure.type === 'axes') {
+    const corner = (Array.isArray(anchor.at) ? anchor.at : [anchor.at]).map(Number);
+    const opposite = (Array.isArray(node.data) ? node.data : []).map(Number);
+    if (corner.length >= 2 && opposite.length >= 2) {
+      const dx = Math.abs(opposite[0] - corner[0]);
+      const dy = Math.abs(opposite[1] - corner[1]);
+      if (dx > 0 && dy > 0) {
+        const rel = Math.abs(dx - dy) / Math.max(dx, dy);
+        if (rel > 1e-6) {
+          issues.push(issue(
+            'warning',
+            'semantic',
+            'SQUARE_NOT_SQUARE',
+            `节点 "${node.id}" 标为 square，但两对角的数据边长不一致（dx≈${dx.toFixed(3)}, dy≈${dy.toFixed(3)}）；旋转/斜边上的正方形请用 polygon`,
+            { stepIndex, path }
+          ));
+        }
+      }
+    }
+  }
+
+  // 正方形是"面积块"，多个正方形共享同一个角点是正常的，不参与点冲突判定
+  if (node.type !== 'square') {
+    const key = values.join(',');
+    const used = coordOccupancy.get(anchor.on) ?? new Set<string>();
+    if (used.has(key)) {
+      issues.push(issue(
+        'warning',
+        'semantic',
+        'COORD_COLLISION',
+        `图元 "${anchor.on}" 上的坐标 ${key} 已被占用，节点 "${node.id}" 会与之重叠`,
+        { stepIndex, path }
+      ));
+    }
+    used.add(key);
+    coordOccupancy.set(anchor.on, used);
+  }
+
+  if (node.x !== undefined || node.y !== undefined) {
+    issues.push(issue(
+      'info',
+      'semantic',
+      'COORD_WITH_XY',
+      `节点 "${node.id}" 同时给了 coord 与 x/y，位置以 coord 为准`,
+      { stepIndex, path }
+    ));
+  }
+}
+
 function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
   const knownNodes = new Set<string>();
   const allAddedNodes = new Map<string, number>();
@@ -384,6 +701,14 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
   const visibleEdges: VisibleEdge[] = [];
   const reportedEdgeLabelPairs = new Set<string>();
   const reportedEdgeNodeLabelPairs = new Set<string>();
+  const reportedFarLabels = new Set<string>();
+  // 图元注册表：coord 必须挂到已绘制的图元上，否则"在坐标系里"只是句文案
+  const figureRegistry = new Map<string, Node>();
+  const anchoredFigures = new Set<string>();
+  const capturedFigures = new Map<string, number>();
+  const coordOccupancy = new Map<string, Set<string>>();
+  // 节点 -> 它挂在哪个图元上，用于区分"容器"和"内容"
+  const anchoredTo = new Map<string, string>();
 
   // 评分口径对齐真实渲染：先跑一遍本地布局修正，再按修正后的坐标检查重叠/越界
   const allNodes: Node[] = [];
@@ -396,8 +721,55 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
       if (edge?.from && edge?.to) allEdges.push(edge);
     });
   });
-  const layoutPositions = layoutOptimizer.optimize(allNodes, allEdges, buildNodeVisibility(dsl));
+  const basePositions = layoutOptimizer.optimize(allNodes, allEdges, buildNodeVisibility(dsl));
+
+  // 与渲染共用同一套坐标映射：图元里的点先换算成像素，再交给布局"钉住"
+  const allById = new Map<string, Node>(allNodes.map((node) => [node.id, node]));
+  const pinned = new Set<string>();
+  const initial = new Map(basePositions);
+  const squareCenters = new Map<string, Position>();
+  const polygonCentroids = new Map<string, Position>();
+
+  allNodes.forEach((node) => {
+    const anchor = node.coord;
+    if (!anchor?.on) return;
+
+    const figure = allById.get(anchor.on);
+    const figurePos = basePositions.get(anchor.on);
+    if (!figure || !figurePos) return;
+
+    const frame = toFigureFrame(figurePos, getNodeBox(figure));
+
+    if (node.type === 'square') {
+      const rect = mapFigureRect(figure, frame, anchor.at, (node.data as number[]) ?? []);
+      if (!rect) return;
+      squareCenters.set(node.id, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+      initial.set(node.id, squareCenters.get(node.id)!);
+    } else if (node.type === 'polygon') {
+      const points = mapFigurePolygon(figure, frame, node.data ?? []);
+      if (!points) return;
+      const c = polygonCentroid(points);
+      polygonCentroids.set(node.id, c);
+      initial.set(node.id, c);
+    } else {
+      const point = mapFigurePoint(figure, frame, anchor.at);
+      if (!point) return;
+      initial.set(node.id, point);
+    }
+
+    pinned.add(node.id);
+    pinned.add(anchor.on);
+  });
+
+  const layoutPositions = pinned.size > 0
+    ? layoutOptimizer.optimize(allNodes, allEdges, buildNodeVisibility(dsl), { pinned, initial })
+    : basePositions;
+
   const place = (node: Node): Node => {
+    const squareCenter = squareCenters.get(node.id);
+    if (squareCenter) return { ...node, x: squareCenter.x, y: squareCenter.y };
+    const pc = polygonCentroids.get(node.id);
+    if (pc) return { ...node, x: pc.x, y: pc.y };
     const pos = layoutPositions.get(node.id);
     return pos ? { ...node, x: pos.x, y: pos.y } : node;
   };
@@ -424,7 +796,7 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
       ));
     }
 
-    step.add?.forEach((node) => {
+    step.add?.forEach((node, nodeIndex) => {
       if (!node.id) return;
 
       if (allAddedNodes.has(node.id)) {
@@ -441,6 +813,41 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
 
       knownNodes.add(node.id);
       nodeRegistry.set(node.id, place(node));
+
+      if (isFigureNodeType(node.type)) {
+        figureRegistry.set(node.id, node);
+        if (!capturedFigures.has(node.id)) capturedFigures.set(node.id, stepIndex);
+      }
+
+      if (node.coord?.on) anchoredTo.set(node.id, node.coord.on);
+
+      checkNodeCoord(node, stepIndex, nodeIndex, figureRegistry, anchoredFigures, coordOccupancy, issues);
+    });
+
+    // transform 是"改一个已存在的节点"，不是新增节点；引用不存在就要报错
+    step.transform?.forEach((action, actionIndex) => {
+      if (!action?.id) return;
+
+      if (!knownNodes.has(action.id)) {
+        issues.push(issue(
+          'error',
+          'semantic',
+          'TRANSFORM_UNKNOWN_NODE',
+          `transform 引用了当前不可见的节点 "${action.id}"，请先 add 再 transform`,
+          { stepIndex, path: `steps[${stepIndex}].transform[${actionIndex}]` }
+        ));
+        return;
+      }
+
+      if (step.remove?.includes(action.id)) {
+        issues.push(issue(
+          'warning',
+          'semantic',
+          'TRANSFORM_THEN_REMOVE',
+          `节点 "${action.id}" 在同一步 transform 后又被 remove，变形看不到`,
+          { stepIndex, path: `steps[${stepIndex}].transform[${actionIndex}]` }
+        ));
+      }
     });
 
     step.connect?.forEach((edge) => {
@@ -536,16 +943,32 @@ function checkSemantics(dsl: DSL, issues: EvalIssue[]): void {
     const visibleNodes = [...knownNodes]
       .map((nodeId) => nodeRegistry.get(nodeId))
       .filter((node): node is Node => Boolean(node));
-    checkVisibleLayout(visibleNodes, stepIndex, issues);
+    const layoutNodes = visibleNodes.filter((node) => node.type !== 'square' && node.type !== 'polygon');
+    checkVisibleLayout(layoutNodes, stepIndex, issues, anchoredTo);
     checkVisibleEdgeLabels(
-      visibleNodes,
+      layoutNodes,
       visibleEdges,
       nodeRegistry,
       stepIndex,
       issues,
       reportedEdgeLabelPairs,
-      reportedEdgeNodeLabelPairs
+      reportedEdgeNodeLabelPairs,
+      reportedFarLabels
     );
+  });
+
+  // 坐标系/数轴画了却没人挂上去：图元与几何脱节，讲解里的"在原点/在刻度上"都不成立
+  figureRegistry.forEach((figure, figureId) => {
+    if (figure.type !== 'axes' && figure.type !== 'numberLine') return;
+    if (anchoredFigures.has(figureId)) return;
+
+    issues.push(issue(
+      'warning',
+      'semantic',
+      'FIGURE_UNANCHORED',
+      `图元 "${figureId}"（${figure.type}）没有任何节点用 coord 挂载，图上的点/线与坐标系无关`,
+      { stepIndex: capturedFigures.get(figureId), path: `steps[${capturedFigures.get(figureId)}]` }
+    ));
   });
 }
 

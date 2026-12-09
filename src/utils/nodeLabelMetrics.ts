@@ -12,7 +12,14 @@ import {
   NODE_CHAR_WIDTH_ENGLISH,
   DEFAULT_NODE_RADIUS,
 } from '../config/config';
-import { Node, NODE_STYLES, NodeType, EdgeType } from '../types';
+import { Node, NODE_STYLES, NodeType, EdgeType, FigureNodeType, isFigureNodeType } from '../types';
+import {
+  parseMathRuns,
+  mathRunsHaveScript,
+  isMathNode,
+  MATH_SCRIPT_SCALE,
+  type MathRun
+} from './mathText';
 
 /** 与 GraphCanvas renderEdge 中边 label 样式一致 */
 export const EDGE_LABEL_FONT_SIZE = 12;
@@ -37,6 +44,100 @@ export function calculateTextWidth(label: string, fontSize: number): number {
   }
 
   return textWidth;
+}
+
+// ==================== 数学公式度量 ====================
+
+/** 公式太宽时整体缩字号，避免溢出画布；渲染与盒子必须用同一个结果 */
+export function getMathFontSize(node: Node): number {
+  const style = NODE_STYLES[node.type || 'concept'] || NODE_STYLES.concept;
+  const base = style.fontSize;
+  const natural = getMathRunsWidth(parseMathRuns(node.label), base);
+  const maxTextWidth = NODE_MAX_WIDTH - NODE_PADDING * 2;
+
+  if (natural <= maxTextWidth || natural <= 0) return base;
+  return Math.max(10, (base * maxTextWidth) / natural);
+}
+
+/** 上下标按缩放后的字号计宽，和 tspan 的实际排版一致 */
+export function getMathRunsWidth(runs: MathRun[], fontSize: number): number {
+  return runs.reduce((sum, run) => {
+    const runFontSize = run.script === 'base' ? fontSize : fontSize * MATH_SCRIPT_SCALE;
+    return sum + calculateTextWidth(run.text, runFontSize);
+  }, 0);
+}
+
+// ==================== 复合图元数据 ====================
+
+function numberArray(data: Node['data']): number[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((item): item is number => typeof item === 'number');
+}
+
+export function getNumberLineRange(node: Node): [number, number] {
+  const values = numberArray(node.data);
+  if (values.length >= 2 && values[1] > values[0]) {
+    return [values[0], values[1]];
+  }
+  return [-3, 5];
+}
+
+export function getAxesRanges(node: Node): {
+  x: [number, number];
+  y: [number, number];
+} {
+  const values = numberArray(node.data);
+  const [x0, x1, y0, y1] = values;
+  const valid = [x0, x1, y0, y1].every((value) => Number.isFinite(value));
+  if (values.length >= 4 && valid && x1 > x0 && y1 > y0) {
+    return { x: [x0, x1], y: [y0, y1] };
+  }
+  return { x: [-3, 4], y: [-2, 3] };
+}
+
+export function getBarValues(node: Node): number[] {
+  const values = numberArray(node.data);
+  return values.length > 0 ? values : [3, 5, 2, 6];
+}
+
+export function getMatrixRows(node: Node): Array<Array<number | string>> {
+  const data = node.data;
+  if (Array.isArray(data) && data.length > 0 && Array.isArray(data[0])) {
+    return data as Array<Array<number | string>>;
+  }
+  return [
+    [1, 2],
+    [3, 4]
+  ];
+}
+
+/** 图元没声明 size 时的默认占位，渲染与评测共用 */
+export function getFigureDefaultBox(node: Node): { width: number; height: number } {
+  const type = node.type as FigureNodeType;
+
+  switch (type) {
+    case 'axes':
+      return { width: 320, height: 220 };
+    case 'numberLine':
+      return { width: 320, height: 64 };
+    case 'barChart':
+      return { width: 300, height: 200 };
+    case 'matrix': {
+      const rows = getMatrixRows(node);
+      const cols = Math.max(1, ...rows.map((row) => row.length));
+      return { width: cols * 42 + 48, height: rows.length * 28 + 28 };
+    }
+    case 'brace':
+      return { width: 200, height: 44 };
+    case 'square':
+      // 正方形由坐标系里的两个角点决定，这里的默认值只用于布局占位
+      return { width: 120, height: 120 };
+    case 'polygon':
+      // 多边形由坐标系里的顶点决定，这里的默认值只用于布局占位
+      return { width: 120, height: 120 };
+    default:
+      return { width: 200, height: 44 };
+  }
 }
 
 /**
@@ -118,11 +219,34 @@ export function getNodeBox(node: Node): { width: number; height: number } {
   const style = NODE_STYLES[nodeType] || NODE_STYLES.concept;
   const label = node.label || '';
 
-  const labelWidth = calculateNodeWidth(label, style.fontSize);
-  const labelHeight = calculateNodeHeight(label, style.fontSize);
-
   const declaredWidth = node.size?.width ?? (node.size?.radius ? node.size.radius * 2 : 0);
   const declaredHeight = node.size?.height ?? (node.size?.radius ? node.size.radius * 2 : 0);
+
+  // 图元自己决定占位，label 只是图上的标题，不参与撑盒
+  if (isFigureNodeType(nodeType)) {
+    const fallback = getFigureDefaultBox(node);
+    return {
+      width: Math.max(declaredWidth, fallback.width),
+      height: Math.max(declaredHeight, fallback.height),
+    };
+  }
+
+  // 公式按 run 排版度量，超出最大宽度时整体缩字号（与 getMathFontSize 同口径）
+  if (isMathNode(node)) {
+    const fontSize = getMathFontSize(node);
+    const runs = parseMathRuns(label);
+    const textWidth = getMathRunsWidth(runs, fontSize);
+    const textHeight =
+      fontSize * NODE_LINE_HEIGHT_RATIO + (mathRunsHaveScript(runs) ? fontSize * 0.3 : 0);
+
+    return {
+      width: Math.max(declaredWidth, textWidth + NODE_PADDING * 2, NODE_MIN_WIDTH),
+      height: Math.max(declaredHeight, textHeight + NODE_PADDING * 2, NODE_MIN_HEIGHT),
+    };
+  }
+
+  const labelWidth = calculateNodeWidth(label, style.fontSize);
+  const labelHeight = calculateNodeHeight(label, style.fontSize);
   const minSide = style.shape === 'circle' ? DEFAULT_NODE_RADIUS * 2 : 0;
 
   return {
@@ -141,7 +265,8 @@ export function getNodeLabelBounds(node: Node, position?: { x: number; y: number
   const style = NODE_STYLES[nodeType] || NODE_STYLES.concept;
 
   const { width, height } = getNodeBox(node);
-  const textCenterY = pos.y + style.fontSize / 3;
+  // 普通节点的文字块中心比几何中心低一点；图元按盒子正中算
+  const textCenterY = isFigureNodeType(nodeType) ? pos.y : pos.y + style.fontSize / 3;
 
   return {
     left: pos.x - width / 2,
@@ -268,6 +393,13 @@ const EDGE_LABEL_CANDIDATE_T = [0.5, 0.38, 0.62, 0.26, 0.74];
 const EDGE_LABEL_SAFETY_PADDING = 4;
 
 /**
+ * 标签沿法线避让的最大位移。
+ * 无上限时障碍一多，标签会被推到几百像素外，"以 a 为边"就跑到画面另一头去了；
+ * 宁可和障碍轻微重叠，也不能让文字和它描述的边失联。
+ */
+const EDGE_LABEL_MAX_ESCAPE = 60;
+
+/**
  * 边 label 的摆位：默认画在中点，被节点文字压住时沿边滑到最近的空位。
  * 渲染与评测必须共用这个函数，否则分数会和画面不一致。
  */
@@ -329,6 +461,7 @@ export function placeEdgeLabel(
       escapeFromObstacles(best.bounds, inflated, -nx, -ny),
     ]
       .filter((box) => !isOutOfCanvas(box))
+      .filter((box) => boundsCenterDistance(box, best.bounds) <= EDGE_LABEL_MAX_ESCAPE)
       .sort((a, b) => totalOverlap(a, inflated) - totalOverlap(b, inflated));
 
     if (candidates.length > 0 && totalOverlap(candidates[0], inflated) < totalOverlap(best.bounds, inflated)) {
@@ -348,6 +481,13 @@ function totalOverlap(bounds: LabelBounds, obstacles: LabelBounds[]): number {
   let sum = 0;
   for (const box of obstacles) sum += overlapArea(bounds, box);
   return sum;
+}
+
+function boundsCenterDistance(a: LabelBounds, b: LabelBounds): number {
+  return Math.hypot(
+    (a.left + a.right) / 2 - (b.left + b.right) / 2,
+    (a.top + a.bottom) / 2 - (b.top + b.bottom) / 2
+  );
 }
 
 function isOutOfCanvas(bounds: LabelBounds): boolean {

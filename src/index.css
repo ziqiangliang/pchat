@@ -1684,10 +1684,22 @@ body::after {
 .node-shape {
   filter: drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1));
   transition: opacity 0.3s ease, filter 0.3s ease;
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
+/* 强调用 there_and_back：放大一点再回来，而不是一直闪 */
 .node-group.is-highlighted .node-shape {
-  animation: nodePulse 2.2s ease-in-out infinite;
+  animation: nodePulse 2.2s var(--ease-in-out) infinite;
+}
+
+.node-figure {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.node-figure.is-highlighted {
+  animation: nodePulse 2.2s var(--ease-in-out) infinite;
 }
 
 @keyframes nodeFadeIn {
@@ -1706,9 +1718,16 @@ body::after {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* 去了再回来：0→50% 推出去，50%→100% 收回原位 */
 @keyframes nodePulse {
-  0%, 100% { filter: drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1)); }
-  50% { filter: drop-shadow(0 0 12px rgba(255, 107, 74, 0.55)); }
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 2px 4px rgba(93, 64, 55, 0.1));
+  }
+  50% {
+    transform: scale(1.06);
+    filter: drop-shadow(0 0 12px rgba(255, 107, 74, 0.55));
+  }
 }
 
 .edge-path {

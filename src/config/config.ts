@@ -14,6 +14,9 @@ export const TIMELINE_DURATION = 800;
 // 节点动画时长 (毫秒)
 export const NODE_ANIMATION_DURATION = 500;
 
+// 节点原地变形的默认时长 (毫秒)
+export const TRANSFORM_DURATION = 600;
+
 // 同一步内多个节点依次入场的间隔 (毫秒)
 export const ADD_STAGGER_DELAY = 200;
 

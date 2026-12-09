@@ -89,6 +89,13 @@ const EDGE_LABEL_LANE_PADDING = 12;
  * 它不发明任何版式（没有 flow / network / geometry / data 分支），
  * 因此不会覆盖模型对结构关系的表达。
  */
+export interface OptimizeOptions {
+  /** 位置由外部决定（坐标锚点、坐标系），布局只能推开别人，不能推动它们 */
+  pinned?: Set<string>;
+  /** 起始位置覆盖：把坐标映射算出的像素位置喂进来 */
+  initial?: Map<string, Position>;
+}
+
 export class LayoutOptimizer {
   private config: OptimizerConfig;
 
@@ -96,30 +103,38 @@ export class LayoutOptimizer {
     this.config = { ...DEFAULT_CONFIG, ...config };
   }
 
-  optimize(nodes: Node[], edges: Edge[] = [], visibility?: NodeVisibility): Map<string, Position> {
+  optimize(
+    nodes: Node[],
+    edges: Edge[] = [],
+    visibility?: NodeVisibility,
+    options?: OptimizeOptions
+  ): Map<string, Position> {
     if (!nodes || nodes.length === 0) {
       return new Map<string, Position>();
     }
 
     if (!this.config.enabled) {
-      return this.extractOriginalPositions(nodes);
+      return this.extractOriginalPositions(nodes, options?.initial);
     }
 
-    const boxes: Box[] = nodes.map((node) => {
+    const pinned = options?.pinned ?? new Set<string>();
+    // 正方形/多边形的位置由坐标系映射决定，不参与节点级分离（只推开别人）
+    const boxes: Box[] = nodes.filter((node) => node.type !== 'square' && node.type !== 'polygon').map((node) => {
       const { width, height } = getNodeBox(node);
+      const initial = options?.initial?.get(node.id);
       return {
         id: node.id,
-        x: node.x ?? CANVAS_WIDTH / 2,
-        y: node.y ?? CANVAS_HEIGHT / 2,
+        x: initial?.x ?? node.x ?? CANVAS_WIDTH / 2,
+        y: initial?.y ?? node.y ?? CANVAS_HEIGHT / 2,
         width,
         height
       };
     });
 
     for (let iter = 0; iter < this.config.maxIterations; iter++) {
-      const separated = this.separate(boxes, visibility);
-      const reserved = this.reserveEdgeLabelLanes(boxes, edges);
-      this.clampAll(boxes);
+      const separated = this.separate(boxes, visibility, pinned);
+      const reserved = this.reserveEdgeLabelLanes(boxes, edges, pinned);
+      this.clampAll(boxes, pinned);
       if (!separated && !reserved) break;
     }
 
@@ -130,10 +145,14 @@ export class LayoutOptimizer {
     return positions;
   }
 
-  private extractOriginalPositions(nodes: Node[]): Map<string, Position> {
+  private extractOriginalPositions(
+    nodes: Node[],
+    initial?: Map<string, Position>
+  ): Map<string, Position> {
     const positions = new Map<string, Position>();
     nodes.forEach((node) => {
-      positions.set(node.id, {
+      const override = initial?.get(node.id);
+      positions.set(node.id, override ?? {
         x: node.x ?? CANVAS_WIDTH / 2,
         y: node.y ?? CANVAS_HEIGHT / 2
       });
@@ -142,7 +161,7 @@ export class LayoutOptimizer {
   }
 
   /** 返回是否发生了位移 */
-  private separate(boxes: Box[], visibility?: NodeVisibility): boolean {
+  private separate(boxes: Box[], visibility?: NodeVisibility, pinned?: Set<string>): boolean {
     const gapX = this.config.minHorizontalGap;
     const gapY = this.config.minVerticalGap;
     let moved = false;
@@ -164,18 +183,27 @@ export class LayoutOptimizer {
         // 只有真的压住（或贴得过近）才推开，避免把模型排好的版式无意义地挪动
         if (overlapX <= 0 || overlapY <= 0) continue;
 
+        const aPinned = Boolean(pinned?.has(a.id));
+        const bPinned = Boolean(pinned?.has(b.id));
+        // 两边都固定就放行：锚点必须落在它声明的刻度上
+        if (aPinned && bPinned) continue;
+
         // 沿穿透更浅的轴分离，位移最小，保留模型原本的版式意图；
         // 一次推到「接触 + 最小间隙」，保证收敛后不会只是勉强贴边
         if (overlapX <= overlapY) {
-          const push = (contactX + gapX - Math.abs(dx)) / 2;
+          const distance = contactX + gapX - Math.abs(dx);
           const dir = dx === 0 ? 1 : Math.sign(dx);
-          a.x -= dir * push;
-          b.x += dir * push;
+          const weightA = aPinned ? 0 : bPinned ? 2 : 1;
+          const weightB = bPinned ? 0 : aPinned ? 2 : 1;
+          a.x -= dir * distance / (weightA + weightB) * weightA;
+          b.x += dir * distance / (weightA + weightB) * weightB;
         } else {
-          const push = (contactY + gapY - Math.abs(dy)) / 2;
+          const distance = contactY + gapY - Math.abs(dy);
           const dir = dy === 0 ? 1 : Math.sign(dy);
-          a.y -= dir * push;
-          b.y += dir * push;
+          const weightA = aPinned ? 0 : bPinned ? 2 : 1;
+          const weightB = bPinned ? 0 : aPinned ? 2 : 1;
+          a.y -= dir * distance / (weightA + weightB) * weightA;
+          b.y += dir * distance / (weightA + weightB) * weightB;
         }
         moved = true;
       }
@@ -188,7 +216,7 @@ export class LayoutOptimizer {
    * 带 label 的边必须在两个端点之间留出放置文字的空间，
    * 否则标签无论画在边的哪个位置都会压住某一端的节点。
    */
-  private reserveEdgeLabelLanes(boxes: Box[], edges: Edge[]): boolean {
+  private reserveEdgeLabelLanes(boxes: Box[], edges: Edge[], pinned?: Set<string>): boolean {
     if (!edges || edges.length === 0) return false;
 
     const byId = new Map<string, Box>();
@@ -203,6 +231,7 @@ export class LayoutOptimizer {
       const a = byId.get(edge.from);
       const b = byId.get(edge.to);
       if (!a || !b || a === b) return;
+      if (pinned?.has(a.id) && pinned.has(b.id)) return;
 
       const dx = b.x - a.x;
       const dy = b.y - a.y;
@@ -216,8 +245,8 @@ export class LayoutOptimizer {
 
         const push = (need - gap) / 2;
         const dir = dx === 0 ? 1 : Math.sign(dx);
-        a.x -= dir * push;
-        b.x += dir * push;
+        if (!pinned?.has(a.id)) a.x -= dir * push * (pinned?.has(b.id) ? 2 : 1);
+        if (!pinned?.has(b.id)) b.x += dir * push * (pinned?.has(a.id) ? 2 : 1);
       } else {
         const need = (a.height + b.height) / 2 + labelHeight;
         const gap = Math.abs(dy);
@@ -225,8 +254,8 @@ export class LayoutOptimizer {
 
         const push = (need - gap) / 2;
         const dir = dy === 0 ? 1 : Math.sign(dy);
-        a.y -= dir * push;
-        b.y += dir * push;
+        if (!pinned?.has(a.id)) a.y -= dir * push * (pinned?.has(b.id) ? 2 : 1);
+        if (!pinned?.has(b.id)) b.y += dir * push * (pinned?.has(a.id) ? 2 : 1);
       }
 
       moved = true;
@@ -250,10 +279,13 @@ export class LayoutOptimizer {
     return false;
   }
 
-  private clampAll(boxes: Box[]): void {
+  private clampAll(boxes: Box[], pinned?: Set<string>): void {
     const padding = this.config.boundaryPadding;
 
     boxes.forEach((box) => {
+      // 锚点必须留在它声明的刻度上，收进画布的活交给坐标系本身
+      if (pinned?.has(box.id)) return;
+
       const minX = padding + box.width / 2;
       const maxX = CANVAS_WIDTH - padding - box.width / 2;
       const minY = padding + box.height / 2;
