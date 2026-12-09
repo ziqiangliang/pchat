@@ -663,7 +663,7 @@ function checkNodeCoord(
           'error',
           'semantic',
           'COORD_OUT_OF_RANGE',
-          `节点 "${node.id}" 的对角 ${JSON.stringify(node.data)} 超出图元 "${anchor.on}" 的数据范围，正方形会画到坐标系外`,
+          `节点 "${node.id}" 的对角 ${JSON.stringify(node.data)} 超出图元 "${anchor.on}" 的数据范围，正方形会画到坐标系外；请扩大 axes 的 data 范围以容纳它`,
           { stepIndex, path }
         ));
       }
