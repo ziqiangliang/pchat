@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { easeByRate } from '../utils/animationRate';
 
 interface ViewportState {
   scale: number;
@@ -28,6 +29,8 @@ interface UseCanvasGestureReturn {
   zoomOut: () => void;
   /** 把画布坐标系中的一块区域抬到视野中央，返回是否成功落位 */
   focusContent: (cx: number, cy: number, boxWidth: number, boxHeight: number) => boolean;
+  /** 镜头回落全景（用户手动调过视图时不生效） */
+  fitToView: () => void;
 }
 
 const MIN_SCALE = 0.6;
@@ -99,7 +102,8 @@ export function useCanvasGesture(
 
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / CAMERA_MS);
-      const eased = 1 - Math.pow(1 - t, 3);
+      // 镜头用 smooth（Manim 的 rate_func=smooth），先加速后减速，不要线性硬切
+      const eased = easeByRate(t, 'smooth');
       setViewport({
         scale: from.scale + (target.scale - from.scale) * eased,
         offsetX: from.offsetX + (target.offsetX - from.offsetX) * eased,
@@ -350,22 +354,31 @@ export function useCanvasGesture(
     return true;
   }, [clampOffsets, animateTo]);
 
+  /** 计算铺满视图 */
+  const getFitViewport = useCallback((): ViewportState => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { scale: 1, offsetX: 0, offsetY: 0 };
+    const nextFit = Math.min(rect.width / baseWidth, 1);
+    return {
+      scale: nextFit,
+      offsetX: (rect.width - baseWidth * nextFit) / 2,
+      offsetY: (rect.height - baseHeight * nextFit) / 2
+    };
+  }, [baseWidth, baseHeight]);
+
+  /** 镜头回落全景：用户手动调过视图时不动 */
+  const fitToView = useCallback(() => {
+    if (adjustedRef.current) return;
+    cameraActiveRef.current = false;
+    animateTo(getFitViewport());
+  }, [animateTo, getFitViewport]);
+
   const resetViewport = useCallback(() => {
     adjustedRef.current = false;
     cameraActiveRef.current = false;
     stopCameraAnimation();
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) {
-      setViewport({ scale: 1, offsetX: 0, offsetY: 0 });
-      return;
-    }
-    const nextFit = Math.min(rect.width / baseWidth, 1);
-    setViewport({
-      scale: nextFit,
-      offsetX: (rect.width - baseWidth * nextFit) / 2,
-      offsetY: (rect.height - baseHeight * nextFit) / 2
-    });
-  }, [baseWidth, baseHeight, stopCameraAnimation]);
+    setViewport(getFitViewport());
+  }, [getFitViewport, stopCameraAnimation]);
 
   const zoomIn = useCallback(() => {
     stopCameraAnimation();
@@ -398,6 +411,7 @@ export function useCanvasGesture(
     resetViewport,
     zoomIn,
     zoomOut,
-    focusContent
+    focusContent,
+    fitToView
   };
 }

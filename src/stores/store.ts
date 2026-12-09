@@ -1,5 +1,14 @@
 import { create } from 'zustand';
-import { DSL, Node, Edge, AnimationType, TimelineEvent, ChatMessage, Step } from '../types';
+import {
+  DSL,
+  Node,
+  Edge,
+  NodeAnimationState,
+  NodeTransformState,
+  TimelineEvent,
+  ChatMessage,
+  Step
+} from '../types';
 import { TTSState } from '../services/ttsService';
 
 // ==================== 类型定义 ====================
@@ -37,8 +46,12 @@ interface GraphState {
   setHighlightedEdges: (ids: Set<string>) => void;
 
   // 动画状态
-  nodeAnimations: Map<string, AnimationType>;
-  setNodeAnimations: (animations: Map<string, AnimationType>) => void;
+  nodeAnimations: Map<string, NodeAnimationState>;
+  setNodeAnimations: (animations: Map<string, NodeAnimationState>) => void;
+
+  /** 节点原地变形的令牌，渲染层据此把当前画面补间到新状态 */
+  nodeTransforms: Map<string, NodeTransformState>;
+  setNodeTransforms: (transforms: Map<string, NodeTransformState>) => void;
 
   activeTimelineEvents: TimelineEvent[];
   setActiveTimelineEvents: (events: TimelineEvent[]) => void;
@@ -137,7 +150,8 @@ const initialGraphState = {
   visibleEdgeIds: new Set<string>(),
   highlightedNodes: new Set<string>(),
   highlightedEdges: new Set<string>(),
-  nodeAnimations: new Map<string, AnimationType>(),
+  nodeAnimations: new Map<string, NodeAnimationState>(),
+  nodeTransforms: new Map<string, NodeTransformState>(),
   activeTimelineEvents: [] as TimelineEvent[],
   timelineAnimations: new Map<string, { progress: number }>(),
   displayText: '',
@@ -189,6 +203,7 @@ export const useStore = create<AppState>((set, get) => ({
   setHighlightedNodes: (ids) => set({ highlightedNodes: ids }),
   setHighlightedEdges: (ids) => set({ highlightedEdges: ids }),
   setNodeAnimations: (animations) => set({ nodeAnimations: animations }),
+  setNodeTransforms: (transforms) => set({ nodeTransforms: transforms }),
   setActiveTimelineEvents: (events) => set({ activeTimelineEvents: events }),
   setTimelineAnimations: (animations) => set({ timelineAnimations: animations }),
   setDisplayText: (text) => set({ displayText: text }),
@@ -222,6 +237,7 @@ export const useStore = create<AppState>((set, get) => ({
     highlightedNodes: new Set(),
     highlightedEdges: new Set(),
     nodeAnimations: new Map(),
+    nodeTransforms: new Map(),
     activeTimelineEvents: [],
     timelineAnimations: new Map(),
     displayText: '',
@@ -240,6 +256,7 @@ export const useStore = create<AppState>((set, get) => ({
     highlightedNodes: new Set(),
     highlightedEdges: new Set(),
     nodeAnimations: new Map(),
+    nodeTransforms: new Map(),
     activeTimelineEvents: [],
     timelineAnimations: new Map(),
     displayText: '',

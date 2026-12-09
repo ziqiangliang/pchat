@@ -14,6 +14,9 @@ export const TIMELINE_DURATION = 800;
 // 节点动画时长 (毫秒)
 export const NODE_ANIMATION_DURATION = 500;
 
+// 节点原地变形的默认时长 (毫秒)
+export const TRANSFORM_DURATION = 600;
+
 // 同一步内多个节点依次入场的间隔 (毫秒)
 export const ADD_STAGGER_DELAY = 200;
 
@@ -62,6 +65,8 @@ export const NODE_CHAR_WIDTH_ENGLISH = 0.6;  // 英文字符 = 0.6 × fontSize
 
 // 圆形节点
 export const DEFAULT_NODE_RADIUS = 20;
+// 挂在坐标系/数轴上的点是"刻度标记"，不是独立大节点，用更小的半径（直径约 1 个网格单位）
+export const ANCHORED_POINT_RADIUS = 10;
 
 // ==================== 布局优化器配置 ====================
 export const LAYOUT_OPTIMIZER_ENABLED = true;

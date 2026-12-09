@@ -58,6 +58,7 @@ function App() {
   const highlightedNodes = useStore(state => state.highlightedNodes);
   const highlightedEdges = useStore(state => state.highlightedEdges);
   const nodeAnimations = useStore(state => state.nodeAnimations);
+  const nodeTransforms = useStore(state => state.nodeTransforms);
   const activeTimelineEvents = useStore(state => state.activeTimelineEvents);
   const timelineAnimations = useStore(state => state.timelineAnimations);
   const displayText = useStore(state => state.displayText);
@@ -532,6 +533,7 @@ function App() {
               highlightedNodes={highlightedNodes}
               highlightedEdges={highlightedEdges}
               nodeAnimations={nodeAnimations}
+              nodeTransforms={nodeTransforms}
               activeTimelineEvents={activeTimelineEvents}
               timelineAnimations={timelineAnimations}
               currentText={displayText}

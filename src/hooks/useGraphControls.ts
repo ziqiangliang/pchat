@@ -1,7 +1,7 @@
 import { useCallback, useRef, useEffect } from 'react';
 import { useStore } from '../stores/store';
-import { Step } from '../types';
-import { NODE_ANIMATION_DURATION, TIMELINE_DURATION, TIMELINE_EVENT_DELAY, TYPING_BASE_DELAY, TYPING_PER_CHAR_DELAY, STEP_BASE_INTERVAL, ADD_STAGGER_DELAY } from '../config';
+import { Node, Step, TransformAction } from '../types';
+import { NODE_ANIMATION_DURATION, TRANSFORM_DURATION, TIMELINE_DURATION, TIMELINE_EVENT_DELAY, TYPING_BASE_DELAY, TYPING_PER_CHAR_DELAY, STEP_BASE_INTERVAL, ADD_STAGGER_DELAY } from '../config';
 import { StepPlayer } from '../engines/stepPlayer';
 
 interface GraphControlsReturn {
@@ -11,6 +11,17 @@ interface GraphControlsReturn {
   handlePrevStep: () => void;
   handleNextStep: () => void;
   stepPlayer: StepPlayer;
+}
+
+/** 把一条 transform 合并进节点：只覆盖显式给出的字段 */
+export function applyTransform(node: Node, action: TransformAction): Node {
+  const patch = action.to || {};
+  return {
+    ...node,
+    ...patch,
+    size: patch.size ? { ...node.size, ...patch.size } : node.size,
+    style: patch.style ? { ...node.style, ...patch.style } : node.style,
+  };
 }
 
 export const useGraphControls = (): GraphControlsReturn => {
@@ -23,6 +34,7 @@ export const useGraphControls = (): GraphControlsReturn => {
     setHighlightedNodes,
     setHighlightedEdges,
     setNodeAnimations,
+    setNodeTransforms,
     setActiveTimelineEvents,
     setTimelineAnimations,
     setDisplayText,
@@ -31,6 +43,8 @@ export const useGraphControls = (): GraphControlsReturn => {
 
   const stepPlayerRef = useRef<StepPlayer | null>(null);
   const typingTimeoutIdsRef = useRef<Set<number>>(new Set());
+  /** 变形令牌自增，渲染层靠它识别"这是一次新的变形" */
+  const transformTokenRef = useRef(0);
 
   const getCurrentState = useCallback(() => {
     const state = useStore.getState();
@@ -40,6 +54,7 @@ export const useGraphControls = (): GraphControlsReturn => {
       visibleNodeIds: state.visibleNodeIds,
       visibleEdgeIds: state.visibleEdgeIds,
       nodeAnimations: state.nodeAnimations,
+      nodeTransforms: state.nodeTransforms,
       activeTimelineEvents: state.activeTimelineEvents,
       timelineAnimations: state.timelineAnimations,
       highlightedNodes: state.highlightedNodes,
@@ -87,6 +102,7 @@ export const useGraphControls = (): GraphControlsReturn => {
       let newVisibleNodeIds = new Set(current.visibleNodeIds);
       let newVisibleEdgeIds = new Set(current.visibleEdgeIds);
       let newNodeAnimations = new Map(current.nodeAnimations);
+      let newNodeTransforms = new Map(current.nodeTransforms);
       let newActiveTimelineEvents = [...current.activeTimelineEvents];
       let newTimelineAnimations = new Map(current.timelineAnimations);
 
@@ -101,7 +117,11 @@ export const useGraphControls = (): GraphControlsReturn => {
         if (immediate || index === 0) {
           newVisibleNodeIds.add(node.id);
           if (!immediate) {
-            newNodeAnimations.set(node.id, step.animate?.type || 'fade');
+            newNodeAnimations.set(node.id, {
+              type: step.animate?.type || 'fade',
+              duration: step.animate?.duration || NODE_ANIMATION_DURATION,
+              rate: step.animate?.rate
+            });
           }
         }
       });
@@ -115,6 +135,27 @@ export const useGraphControls = (): GraphControlsReturn => {
             if (immediate || nodesToAdd.length <= 1) {
               newVisibleEdgeIds.add(`${edge.from}-${edge.to}`);
             }
+          }
+        });
+      }
+
+      // 原地变形：数据立刻更新，渲染层把"当前画面"补间到新坐标/新文字
+      if (step.transform && Array.isArray(step.transform)) {
+        step.transform.forEach((action) => {
+          if (!action?.id) return;
+          const prev = newNodes.get(action.id);
+          // 不存在的节点不在这里兜底，交给评测报错，避免悄悄造出幽灵节点
+          if (!prev) return;
+
+          newNodes.set(action.id, applyTransform(prev, action));
+
+          if (!immediate) {
+            transformTokenRef.current += 1;
+            newNodeTransforms.set(action.id, {
+              token: transformTokenRef.current,
+              duration: action.duration || TRANSFORM_DURATION,
+              rate: action.rate
+            });
           }
         });
       }
@@ -152,6 +193,7 @@ export const useGraphControls = (): GraphControlsReturn => {
       setVisibleNodeIds(newVisibleNodeIds);
       setVisibleEdgeIds(newVisibleEdgeIds);
       setNodeAnimations(newNodeAnimations);
+      setNodeTransforms(newNodeTransforms);
       setActiveTimelineEvents(newActiveTimelineEvents);
       setTimelineAnimations(newTimelineAnimations);
 
@@ -184,7 +226,11 @@ export const useGraphControls = (): GraphControlsReturn => {
             setVisibleNodeIds(visible);
 
             const anims = new Map(state.nodeAnimations);
-            anims.set(node.id, animType);
+            anims.set(node.id, {
+              type: animType,
+              duration: animDuration,
+              rate: step.animate?.rate
+            });
             setNodeAnimations(anims);
 
             setTimeout(() => {
@@ -276,7 +322,7 @@ export const useGraphControls = (): GraphControlsReturn => {
       console.error('Error executing step:', error);
       return 0;
     }
-  }, [getCurrentState, setNodes, setEdges, setVisibleNodeIds, setVisibleEdgeIds, setNodeAnimations, setActiveTimelineEvents, setTimelineAnimations, setHighlightedNodes, setHighlightedEdges]);
+  }, [getCurrentState, setNodes, setEdges, setVisibleNodeIds, setVisibleEdgeIds, setNodeAnimations, setNodeTransforms, setActiveTimelineEvents, setTimelineAnimations, setHighlightedNodes, setHighlightedEdges]);
 
   useEffect(() => {
     if (!stepPlayerRef.current) {
